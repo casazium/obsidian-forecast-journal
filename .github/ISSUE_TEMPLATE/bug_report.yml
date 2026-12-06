@@ -1,0 +1,69 @@
+name: Bug report
+description: Something in Forecast Journal doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this. For ideas and questions, please use [Discussions](https://github.com/casazium/obsidian-forecast-journal/discussions).
+
+        Please remove anything private from what you paste here. Issues are public.
+  - type: dropdown
+    id: note-changed
+    attributes:
+      label: Did Forecast Journal change or lose text in a note?
+      description: If yes, this gets looked at first. File recovery in Obsidian's core plugins can usually bring back the earlier version.
+      options:
+        - "No"
+        - "Yes"
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: And what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run New forecast
+        2. Paste polymarket:some-slug and press Look up
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: market
+    attributes:
+      label: The market (if relevant)
+      description: As you entered it, for example `kalshi:TICKER`, `polymarket:slug` or a polymarket.com link.
+  - type: textarea
+    id: note
+    attributes:
+      label: The forecast note or inline forecast (if relevant)
+      description: Copy it in source mode, since small details matter. For a forecast note, the properties block is usually enough. Change private words, but keep the symbols, dates and spacing.
+      render: markdown
+      placeholder: "`fc 30% Will the bill pass by June? | polymarket:some-slug | 2027-06-30 | #Politics`"
+  - type: input
+    id: versions
+    attributes:
+      label: Versions and platform
+      description: Forecast Journal version (Settings → Community plugins), Obsidian version (Settings → About), and your platform.
+      placeholder: Forecast Journal 0.1.2, Obsidian 1.12.4, Windows 11
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Live price problems
+      description: "If live prices aren't updating, run **Forecast Journal: Show market feed diagnostics** from the command palette and type what the notice says."
+      render: text
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Screenshots, or errors from the developer console.
