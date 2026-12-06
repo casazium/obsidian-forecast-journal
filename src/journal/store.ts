@@ -95,18 +95,22 @@ export async function createForecast(app: App, folder: string, d: NewForecast): 
   return app.vault.create(path, `---\n${stringifyYaml(fm)}---\n\n${body}`);
 }
 
+/** Keep a note's own line endings (CRLF on some Windows setups) when we write to it. */
+export const eolOf = (text: string): string => (text.includes("\r\n") ? "\r\n" : "\n");
+
 /** Insert a line at the end of the "## Log" section (creating it if missing). */
 async function appendToSection(app: App, file: TFile, heading: string, line: string) {
   await app.vault.process(file, (text) => {
-    const lines = text.split("\n");
+    const eol = eolOf(text);
+    const lines = text.split(/\r?\n/);
     const h = lines.findIndex((l) => l.trim().toLowerCase() === heading.toLowerCase());
-    if (h < 0) return `${text.replace(/\s*$/, "")}\n\n${heading}\n${line}\n`;
+    if (h < 0) return `${text.replace(/\s*$/, "")}${eol}${eol}${heading}${eol}${line}${eol}`;
     let end = h + 1;
     while (end < lines.length && !/^#{1,6}\s/.test(lines[end])) end++;
     let insertAt = end;
     while (insertAt > h + 1 && lines[insertAt - 1].trim() === "") insertAt--;
     lines.splice(insertAt, 0, line);
-    return lines.join("\n");
+    return lines.join(eol);
   });
 }
 
@@ -159,9 +163,11 @@ export async function resolveForecast(app: App, file: TFile, result: "yes" | "no
     lines.push(`- Brier, averaged over time (${tw.points} forecasts, each counted for as long as it stood): you ${tw.you.toFixed(3)}${tw.market !== undefined ? ` · market ${tw.market.toFixed(3)}` : ""}.${verdictOf(tw.you, tw.market)}`);
   }
   lines.push("- What did I get right?", "- What did I miss?");
-  const review = lines.join("\n");
-  await app.vault.process(file, (text) =>
-    /^## Review\s*$/m.test(text) ? text : `${text.replace(/\s*$/, "")}\n\n## Review\n${review}\n`);
+  await app.vault.process(file, (text) => {
+    if (/^## Review\s*$/m.test(text)) return text;
+    const eol = eolOf(text);
+    return `${text.replace(/\s*$/, "")}${eol}${eol}## Review${eol}${lines.join(eol)}${eol}`;
+  });
 }
 
 /** One-time: give notes written before `history` existed a history field (from their Log lines). */

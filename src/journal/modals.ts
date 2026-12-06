@@ -22,6 +22,9 @@ export class NewForecastModal extends Modal {
   private resolves = "";
   private topic = "";
   private reasoning = "";
+  /** What the last lookup filled in, so a new lookup can replace it but never what the user typed. */
+  private autoQuestion = "";
+  private autoResolves = "";
 
   private infoEl!: HTMLElement;
   private outcomeSetting!: Setting;
@@ -112,10 +115,17 @@ export class NewForecastModal extends Modal {
       this.info = info;
       this.infoAt = Date.now();
       this.renderInfo();
-      if (!this.question.trim()) { this.question = info.title; this.questionText.setValue(info.title); }
-      if (!this.resolves && info.endDate) { this.resolves = info.endDate; this.resolvesInput.value = info.endDate; }
+      if (!this.question.trim() || this.question === this.autoQuestion) {
+        this.question = this.autoQuestion = info.title;
+        this.questionText.setValue(info.title);
+      }
+      if (!this.resolves || this.resolves === this.autoResolves) {
+        this.resolves = this.autoResolves = info.endDate ?? "";
+        this.resolvesInput.value = this.resolves;
+      }
       if (info.outcomes && info.outcomes.length > 1) {
-        if (this.outcomeDrop.selectEl.options.length !== info.outcomes.length) {
+        const current = Array.from(this.outcomeDrop.selectEl.options, (o) => o.value);
+        if (current.join("\u0000") !== info.outcomes.join("\u0000")) {
           this.outcomeDrop.selectEl.empty();
           for (const o of info.outcomes) this.outcomeDrop.addOption(o, o);
         }

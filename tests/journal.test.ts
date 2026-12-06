@@ -121,6 +121,24 @@ eq("no prob", parseInline("fc Will X?")?.kind, "error");
 eq("junk part", parseInline("fc 30% Q | whatever")?.kind, "error");
 eq("not fc", parseInline("const x = 1"), null);
 
+
+console.log("— line endings");
+{
+  const { updateForecast, eolOf } = await import("../src/journal/store");
+  eq("eolOf CRLF", eolOf("a\r\nb"), "\r\n");
+  eq("eolOf LF", eolOf("a\nb"), "\n");
+  let text = "---\r\ntype: forecast\r\n---\r\n\r\n## Log\r\n- first\r\n\r\n## Next\r\n";
+  const fm: Record<string, unknown> = { type: "forecast", question: "Q", forecast: 0.4, history: ["2026-12-01 10:00 · me 40%"] };
+  const app = {
+    metadataCache: { getFileCache: () => ({ frontmatter: fm }) },
+    fileManager: { processFrontMatter: async (_f: unknown, fn: (x: Record<string, unknown>) => void) => fn(fm) },
+    vault: { process: async (_f: unknown, fn: (t: string) => string) => { text = fn(text); return text; }, cachedRead: async () => text },
+  };
+  await updateForecast(app as any, { path: "Q.md", basename: "Q" } as any, 0.45, undefined, "note");
+  eq("CRLF note: no bare LF after update", /[^\r]\n/.test(text), false);
+  eq("CRLF note: log line lands in Log section", /- first\r\n- [^\r\n]*updated[^\r\n]*\r\n\r\n## Next/.test(text), true);
+}
+
 if (!process.env.LIVE) {
   console.log(fails ? `\n${fails} FAILED` : "\nall offline checks passed (set LIVE=1 to also hit the Kalshi and Polymarket APIs)");
   process.exit(fails ? 1 : 0);
