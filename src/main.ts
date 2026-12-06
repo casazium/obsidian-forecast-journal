@@ -99,7 +99,10 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
     this.statusEl = this.addStatusBarItem();
     const refreshStatus = () => {
       const s = this.hub.stats();
-      this.statusEl.setText(`Markets: ${s.running}/${s.feeds} live · WS ${s.socket}`);
+      // Quiet unless something is streaming: an empty vault shouldn't show market jargon.
+      this.statusEl.toggle(s.running > 0);
+      this.statusEl.setText(`◎ ${s.running} live ${s.running === 1 ? "market" : "markets"}`);
+      this.statusEl.setAttr("aria-label", `Polymarket stream: ${s.socket}`);
     };
     this.hub.socket.onState = refreshStatus;
     this.registerInterval(window.setInterval(refreshStatus, 2000));

@@ -6,6 +6,9 @@ Read-only: no accounts, no API keys, no trading.
 
 > Not financial advice. This plugin only reads public market prices; it cannot place trades.
 
+![Dashboard: you vs the market, your Brier score, and the forecasts that need a look](docs/dashboard.png)
+<sub>Screenshots use made-up example forecasts.</sub>
+
 ## Install
 Not yet in the community plugin directory. Until then:
 - **BRAT**: install the [BRAT](https://github.com/TfTHacker/obsidian42-brat) plugin, then
@@ -17,6 +20,8 @@ Not yet in the community plugin directory. Until then:
 Requires Obsidian 1.8.7 or later. Desktop and mobile.
 
 ## Use
+
+![New forecast: look up a market and record your probability next to its price](docs/new-forecast.png)
 - **New forecast** (command palette or the target ribbon icon): paste `kalshi:TICKER`, `polymarket:slug` or a polymarket.com link
   (optional), press Enter to look it up (fills question, end date, outcome), enter your probability.
   The market's price at that moment is saved next to yours.
@@ -30,6 +35,8 @@ Requires Obsidian 1.8.7 or later. Desktop and mobile.
   Any note can embed it with a ```` ```forecasts ```` block. Live prices: ```` ```market ```` blocks.
 
 ### Inline forecasts
+
+![Inline forecasts rendered as live chips in a note](docs/inline.png)
 Write a forecast anywhere, in any note, as inline code:
 ```
 `fc 30% Will the bill pass by June? | polymarket:some-slug | 2027-06-30 | #Politics`
@@ -80,6 +87,8 @@ history:                       # every forecast you committed, with the market p
 Notes created before `history` existed get it added once at startup, rebuilt from their `## Log`.
 
 ## Scoring
+
+![Calibration chart and per-topic scores](docs/calibration.png)
 Brier score `(p − outcome)²` per resolved forecast (0 perfect, 0.25 = always 50%).
 
 By default scoring is **time-weighted**: each entry in `history` counts for as long as it stood (until

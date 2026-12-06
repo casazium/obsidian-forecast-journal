@@ -287,7 +287,7 @@ export class ForecastDashboard extends MarkdownRenderChild {
   private renderOpen(root: HTMLElement, all: Forecast[]) {
     const open = all.filter((f) => f.status === "open").sort((a, b) => (a.resolves ?? "9999").localeCompare(b.resolves ?? "9999"));
     root.createEl("h4", { text: `Open forecasts (${open.length})` });
-    if (!open.length) { root.createDiv({ cls: "fj-muted", text: "None yet. Use New forecast." }); return; }
+    if (!open.length) { root.createDiv({ cls: "fj-muted", text: "None yet. Use New forecast above, or type `fc 30% Will it happen?` as inline code in any note and run \"Save inline forecasts in this note\"." }); return; }
     const table = root.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
     const hr = table.createEl("thead").createEl("tr");
     for (const h of ["Question", "You", "Market then", "Market now", "Resolves", ""]) hr.createEl("th", { text: h });
