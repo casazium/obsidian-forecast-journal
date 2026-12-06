@@ -1,0 +1,30 @@
+{
+  "name": "obsidian-forecast-journal",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Forecast journal for Obsidian with live Kalshi and Polymarket benchmarks",
+  "scripts": {
+    "build": "tsc --noEmit && node esbuild.config.mjs production",
+    "dev": "node esbuild.config.mjs",
+    "test": "node tests/run.mjs",
+    "lint": "eslint .",
+    "version": "node version-bump.mjs && git add manifest.json versions.json"
+  },
+  "devDependencies": {
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
+    "@eslint/js": "^9.39.5",
+    "esbuild": "^0.25.0",
+    "eslint": "^9.39.5",
+    "eslint-plugin-obsidianmd": "^0.6.0",
+    "obsidian": "latest",
+    "typescript": "^5.6.0",
+    "typescript-eslint": "^8.74.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/casazium/obsidian-forecast-journal.git"
+  }
+}

@@ -1,0 +1,128 @@
+# Forecast Journal for Obsidian
+
+Write down probability forecasts, benchmark each one against the live Kalshi or Polymarket price at the
+moment you made it, let the market resolve it for you, and track your calibration over time.
+Read-only: no accounts, no API keys, no trading.
+
+> Not financial advice. This plugin only reads public market prices; it cannot place trades.
+
+## Install
+Not yet in the community plugin directory. Until then:
+- **BRAT**: install the [BRAT](https://github.com/TfTHacker/obsidian42-brat) plugin, then
+  *Add beta plugin* → `casazium/obsidian-forecast-journal`.
+- **Manually**: download `main.js`, `manifest.json` and `styles.css` from the
+  [latest release](https://github.com/casazium/obsidian-forecast-journal/releases/latest) into
+  `<vault>/.obsidian/plugins/forecast-journal/`, then enable *Forecast Journal* in *Community plugins*.
+
+Requires Obsidian 1.8.7 or later. Desktop and mobile.
+
+## Use
+- **New forecast** (command palette or the target ribbon icon): paste `kalshi:TICKER`, `polymarket:slug` or a polymarket.com link
+  (optional), press Enter to look it up (fills question, end date, outcome), enter your probability.
+  The market's price at that moment is saved next to yours.
+- **Update this forecast**: new probability + what changed; re-reads the market so the pair stays simultaneous.
+  Appends to the note's `## Log`.
+- **Resolve this forecast**: uses the market's result if it has settled; otherwise Yes / No / Void manually.
+- Resolutions are also checked automatically ~10s after startup and every 6h (configurable).
+  On resolution the note gets a `## Review` section with both Brier scores.
+- **Open forecast dashboard** (or the target ribbon icon): you-vs-market edge, your Brier, calibration chart
+  (+ table), per-topic breakdown, open forecasts with live market price, resolved list.
+  Any note can embed it with a ```` ```forecasts ```` block. Live prices: ```` ```market ```` blocks.
+
+### Inline forecasts
+Write a forecast anywhere, in any note, as inline code:
+```
+`fc 30% Will the bill pass by June? | polymarket:some-slug | 2027-06-30 | #Politics`
+```
+Only the probability and question are required; market, date and `#topic` are optional, in any order
+(`30%`, `30` and `0.3` all mean 30%). In Live Preview and Reading view it shows as a chip with a
+**Save forecast** button (or run **Save inline forecasts in this note**). Saving creates the forecast note,
+snapshots the market price, links back to where you wrote it (`origin`), and rewrites the text to
+`` `fc [[Forecasts/Will the bill pass by June]]` ``, which renders as a live chip: your number, the market
+now, the resolve date and an Update button. **Insert inline forecast** puts `` `fc 50% ` `` at the cursor.
+
+### Reminders
+The dashboard's **Needs attention** list (and a ```` ```forecasts-attention ```` block, made for a daily-note
+template) flags open forecasts that are:
+- **Overdue**: past their resolve date.
+- **Market moved**: a background check saw the market ≥ 10 points from where it was at your last forecast.
+- **Due soon**: resolving within 7 days.
+- **Stale**: not updated in 30 days.
+
+Each has Update / Resolve / Snooze 7 days (snooze silences everything except overdue). Once a day after
+startup a notice summarises the list; click it to open the dashboard. All thresholds are in settings.
+
+## Forecast note format
+Plain frontmatter, so Bases/Dataview can query it too:
+```yaml
+type: forecast
+question: "Will X happen by Y?"
+market: polymarket:some-slug   # optional; or kalshi:TICKER
+outcome: No                    # optional, Polymarket only
+forecast: 0.30                 # your latest probability
+market_p: 0.41                 # market price when you made that forecast
+forecast_initial: 0.33
+market_p_initial: 0.41
+created: 2026-12-06
+updated: 2026-12-06 11:04
+resolves: 2027-04-19
+topic: Politics
+status: open                   # open | resolved | void
+result: yes                    # once resolved
+resolved: 2027-04-20
+resolution_source: polymarket  # kalshi | polymarket | manual
+resolved_at: 2027-04-20 09:15
+origin: "[[Daily/2026-12-06]]"   # inline forecasts: the note it was written in
+history:                       # every forecast you committed, with the market price at that moment
+  - "2026-12-06 11:04 · me 33% · mkt 41.05%"
+  - "2026-12-09 08:30 · me 30% · mkt 44%"
+```
+Notes created before `history` existed get it added once at startup, rebuilt from their `## Log`.
+
+## Scoring
+Brier score `(p − outcome)²` per resolved forecast (0 perfect, 0.25 = always 50%).
+
+By default scoring is **time-weighted**: each entry in `history` counts for as long as it stood (until
+your next update, the last one until resolution), so swinging to the right answer the day before it resolves
+can't erase months of being wrong. The market is scored over exactly the same intervals using the prices
+recorded alongside yours, so "You vs the market" stays a fair head-to-head. Settings can switch to
+**latest forecast only**. Calibration uses your time-weighted average probability (or the latest, in that
+mode) in 10% buckets against how often they happened. The `## Review` section written on resolution shows
+both numbers.
+
+## Network use (disclosure)
+- **Kalshi**: `GET {base}/markets/{ticker}` (public REST). Live embeds poll every 30s (configurable).
+- **Polymarket**: `gamma-api.polymarket.com` (market lookup; resolution via `?slug=…&closed=true`, which is
+  not CDN-cached), `clob.polymarket.com/midpoint` (current price at forecast time), and the public WebSocket
+  `wss://ws-subscriptions-clob.polymarket.com/ws/market` for live embeds.
+- Live prices are fetched only for blocks and chips on screen while the window is visible. Resolution checks
+  run on startup, on the schedule, and on demand, only for open forecasts that link a market; for markets
+  still open they record the current price (in the plugin's `data.json`) for the "market moved" reminder.
+- Nothing else leaves your device: no telemetry, no analytics, and none of your notes or forecasts are sent
+  anywhere. Requests carry only market tickers/slugs.
+
+## Source map
+- `src/journal/`: `schema.ts` (note format), `history.ts` (history field, migration from Log),
+  `scoring.ts` (Brier, time-weighted, calibration, topics), `attention.ts` (reminder rules), `markets.ts`
+  (lookup / snapshot / resolution), `store.ts` (create / update / resolve notes), `inline-parse.ts` +
+  `inline.ts` (inline chips: Reading view post-processor and Live Preview CodeMirror widget), `modals.ts`,
+  `resolver.ts`, `dashboard.ts`.
+- `src/`: live market layer: `hub.ts` (one feed per market, paused when off screen), `polymarket.ts`,
+  `kalshi.ts`, `feed.ts`, `embed.ts`; `api.ts` (types for the market API responses).
+
+## Development
+```
+npm install
+npm run dev        # watch build to main.js
+npm run lint       # eslint with eslint-plugin-obsidianmd (the community review rules)
+npm test           # offline unit tests; LIVE=1 npm test also checks the real market APIs
+npm run build      # type-check + production build
+```
+For a test vault, symlink or copy `main.js`, `manifest.json` and `styles.css` into
+`<vault>/.obsidian/plugins/forecast-journal/`.
+
+**Releasing:** `npm version patch` (updates `manifest.json` and `versions.json`), push the commit and the
+tag (no `v` prefix). The Release workflow builds and attaches the three files.
+
+## License
+MIT

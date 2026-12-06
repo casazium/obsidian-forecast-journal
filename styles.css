@@ -1,0 +1,127 @@
+.mkt-embed {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  padding: var(--size-4-3) var(--size-4-4);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-small);
+}
+.mkt-head { display: flex; gap: var(--size-4-2); align-items: baseline; }
+.mkt-provider {
+  font-size: var(--font-ui-smaller);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  flex: none;
+}
+.mkt-title { font-weight: var(--font-semibold); color: var(--text-normal); }
+.mkt-body { display: flex; align-items: center; gap: var(--size-4-4); margin: var(--size-4-2) 0; }
+.mkt-prob {
+  font-size: 2em;
+  font-weight: var(--font-bold);
+  font-variant-numeric: tabular-nums;
+  min-width: 4ch;
+  color: var(--text-normal);
+}
+.mkt-spark { color: var(--interactive-accent); line-height: 0; min-height: 32px; }
+.mkt-detail { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.mkt-foot { display: flex; align-items: center; gap: var(--size-4-2); margin-top: var(--size-4-1); color: var(--text-faint); font-size: var(--font-ui-smaller); }
+.mkt-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint); flex: none; }
+.mkt-dot.mkt-live { background: var(--color-green); }
+.mkt-dot.mkt-connecting { background: var(--color-yellow); }
+.mkt-dot.mkt-stale { background: var(--color-orange); }
+.mkt-dot.mkt-error { background: var(--color-red); }
+.mkt-error { color: var(--text-error); font-size: var(--font-ui-smaller); margin-top: var(--size-4-1); }
+.mkt-error.is-hidden { display: none; }
+.mkt-invalid { color: var(--text-error); }
+
+/* ---------- Forecast journal ---------- */
+.fj-modal .fj-wide { width: 22em; max-width: 100%; }
+.fj-modal .fj-narrow { width: 6em; }
+.fj-modal .fj-textarea .setting-item-control textarea { width: 22em; max-width: 100%; }
+.fj-modal .fj-q { font-weight: var(--font-semibold); }
+.fj-info { color: var(--text-muted); font-size: var(--font-ui-small); margin: 0 0 var(--size-4-2); }
+.fj-info button { margin-left: var(--size-4-2); }
+.fj-error { color: var(--text-error); font-size: var(--font-ui-small); }
+.fj-muted { color: var(--text-muted); }
+
+.fj-dash { position: relative; font-size: var(--font-ui-small); }
+.fj-dash h4 { margin: var(--size-4-6) 0 var(--size-4-2); }
+.fj-actions { display: flex; gap: var(--size-4-2); margin-bottom: var(--size-4-3); }
+.fj-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--size-4-3); }
+.fj-tile { border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); padding: var(--size-4-3); background: var(--background-secondary); }
+.fj-tile-label { color: var(--text-muted); font-size: var(--font-ui-smaller); text-transform: uppercase; letter-spacing: 0.04em; }
+.fj-tile-value { font-size: 1.8em; font-weight: var(--font-bold); font-variant-numeric: tabular-nums; color: var(--text-normal); margin: var(--size-4-1) 0; }
+.fj-tile-sub { color: var(--text-muted); font-size: var(--font-ui-smaller); }
+.fj-note { margin-top: var(--size-4-2); font-size: var(--font-ui-smaller); }
+
+.fj-table-scroll { overflow-x: auto; max-width: 100%; }
+.fj-table { border-collapse: collapse; width: 100%; }
+.fj-table th { text-align: left; color: var(--text-muted); font-weight: var(--font-normal); font-size: var(--font-ui-smaller); border-bottom: 1px solid var(--background-modifier-border); padding: var(--size-4-1) var(--size-4-2); }
+.fj-table td { padding: var(--size-4-1) var(--size-4-2); border-bottom: 1px solid var(--background-modifier-border); vertical-align: top; }
+.fj-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Obsidian's rendered-table rules are more specific than a bare class. */
+.fj-dash table.fj-table td.fj-num { white-space: nowrap; }
+.fj-link { cursor: pointer; }
+.fj-chip { margin-left: var(--size-4-2); font-size: var(--font-ui-smaller); color: var(--text-muted); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); padding: 0 var(--size-4-1); }
+.fj-overdue { color: var(--text-error); }
+.fj-small { font-size: var(--font-ui-smaller); padding: 2px var(--size-4-2); height: auto; }
+.fj-due li { margin-bottom: var(--size-4-1); }
+.fj-due button { font-size: var(--font-ui-smaller); padding: 2px var(--size-4-2); height: auto; }
+
+.fj-calib { display: grid; grid-template-columns: minmax(240px, 340px) 1fr; gap: var(--size-4-4); align-items: start; }
+@media (max-width: 640px) { .fj-calib { grid-template-columns: 1fr; } }
+.fj-svg { width: 100%; height: auto; display: block; overflow: visible; }
+.fj-grid { stroke: var(--background-modifier-border); stroke-width: 1; }
+.fj-diag { stroke: var(--text-faint); stroke-width: 1.5; stroke-dasharray: 4 4; }
+.fj-axis-label { fill: var(--text-faint); font-size: 10px; }
+.fj-diag-label { font-style: italic; }
+.fj-axis-title { fill: var(--text-muted); font-size: 11px; }
+.fj-dot { fill: var(--interactive-accent); stroke: var(--background-primary); stroke-width: 2; }
+.fj-hit { fill: transparent; cursor: default; }
+.fj-tooltip {
+  position: absolute; z-index: 10; pointer-events: none; white-space: pre-line;
+  transform: translate(-50%, calc(-100% - 8px));
+  background: var(--background-primary); color: var(--text-normal);
+  border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s);
+  box-shadow: var(--shadow-s); padding: var(--size-4-1) var(--size-4-2); font-size: var(--font-ui-smaller);
+  opacity: 0; transition: opacity 80ms;
+}
+.fj-tooltip.is-visible { opacity: 1; }
+.fj-modal .fj-stack { flex-wrap: wrap; }
+.fj-modal .fj-stack .setting-item-info { flex-basis: 100%; margin: 0 0 var(--size-4-2); }
+.fj-modal .fj-stack .setting-item-control { flex-basis: 100%; justify-content: flex-start; }
+.fj-modal .fj-stack .setting-item-control { flex-wrap: wrap; gap: var(--size-4-2); }
+.fj-modal .fj-stack .fj-wide { flex: 1 1 12em; width: auto; min-width: 0; }
+
+/* ---------- Inline forecasts ---------- */
+.fj-inline {
+  display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 0 var(--size-4-2);
+  padding: 1px var(--size-4-2); border-radius: var(--radius-s);
+  border: 1px solid var(--background-modifier-border); background: var(--background-secondary);
+  font-size: 0.92em; line-height: 1.6; vertical-align: baseline;
+}
+.fj-inline.is-draft { border-style: dashed; }
+.fj-inline.is-error { color: var(--text-error); border-color: var(--text-error); }
+.fj-inline.is-resolved { opacity: 0.85; }
+.fj-inline-icon { color: var(--interactive-accent); }
+.fj-inline.is-error .fj-inline-icon { color: inherit; }
+.fj-inline-p { font-weight: var(--font-semibold); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fj-inline-q { color: var(--text-normal); }
+a.fj-inline-q { text-decoration: underline; text-decoration-color: var(--text-faint); }
+.fj-inline-meta { color: var(--text-muted); font-size: var(--font-ui-smaller); font-variant-numeric: tabular-nums; white-space: nowrap; }
+button.fj-inline-btn { font-size: var(--font-ui-smaller); padding: 0 var(--size-4-2); height: auto; line-height: 1.6; margin: 0; }
+
+/* ---------- Needs attention ---------- */
+.fj-attn { list-style: none; padding: 0; margin: 0; }
+.fj-attn-item { padding: var(--size-4-2) var(--size-4-3); margin-bottom: var(--size-4-2);
+  border: 1px solid var(--background-modifier-border); border-left-width: 3px; border-radius: var(--radius-s); }
+.fj-attn-item.is-overdue { border-left-color: var(--color-red); }
+.fj-attn-item.is-drift { border-left-color: var(--color-orange); }
+.fj-attn-item.is-due-soon { border-left-color: var(--color-yellow); }
+.fj-attn-item.is-stale { border-left-color: var(--text-faint); }
+.fj-attn-reasons { margin: var(--size-4-1) 0; padding-left: 0; list-style: none; }
+.fj-attn-reasons li { margin: 2px 0; color: var(--text-muted); }
+.fj-attn-tag { display: inline-block; min-width: 7.5em; font-size: var(--font-ui-smaller); font-weight: var(--font-semibold); color: var(--text-normal); }
+.fj-attn-actions { display: flex; gap: var(--size-4-2); }
+.fj-attn-title { margin-bottom: var(--size-4-2); }
+.fj-clickable { cursor: pointer; }

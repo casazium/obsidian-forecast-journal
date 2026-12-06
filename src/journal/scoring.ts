@@ -1,0 +1,141 @@
+import { Forecast } from "./schema";
+
+/** Brier score: (p - outcome)^2. 0 is perfect, 0.25 is a coin flip at 50%, lower is better. */
+export const brier = (p: number, yes: boolean) => (p - (yes ? 1 : 0)) ** 2;
+
+export type ScoringMode = "time" | "latest";
+
+export interface TimeWeighted {
+  /** Time-weighted mean Brier for you. */
+  you: number;
+  /** Same intervals for the market price you recorded alongside; undefined if any point lacks one. */
+  market?: number;
+  /** Time-weighted mean of your probability (used for calibration in "time" mode). */
+  meanP: number;
+  /** How many forecast points contributed. */
+  points: number;
+}
+
+/**
+ * Each committed (you, market) pair is held from when you made it until your next update, the
+ * last one until resolution. Scores are averaged over that time, so a late correction only counts
+ * for the time it was in force, and the market is judged on exactly the same intervals.
+ */
+export function timeWeighted(f: Forecast, yes: boolean): TimeWeighted {
+  const h = [...f.history].sort((a, b) => a.t - b.t);
+  const lastT = h[h.length - 1].t;
+  const end = Math.max(f.resolvedAt ?? lastT, lastT);
+  const weights = h.map((pt, i) => Math.max(0, (i + 1 < h.length ? h[i + 1].t : end) - pt.t));
+  const total = weights.reduce((a, b) => a + b, 0);
+  // Zero total duration (e.g. created and resolved in the same minute): fall back to the latest point.
+  const w = total > 0 ? weights.map((x) => x / total) : h.map((_, i) => (i === h.length - 1 ? 1 : 0));
+  const sum = (fn: (i: number) => number) => w.reduce((acc, wi, i) => acc + wi * fn(i), 0);
+  const allMarket = h.every((pt) => pt.m !== undefined);
+  return {
+    you: sum((i) => brier(h[i].p, yes)),
+    market: allMarket ? sum((i) => brier(h[i].m!, yes)) : undefined,
+    meanP: sum((i) => h[i].p),
+    points: h.length,
+  };
+}
+
+export interface ScoredForecast {
+  f: Forecast;
+  yes: boolean;
+  /** Score under the active mode. */
+  you: number;
+  market?: number;
+  /** Probability used for calibration under the active mode. */
+  p: number;
+  latest: { you: number; market?: number };
+  time: TimeWeighted;
+}
+
+export interface CalibrationBin {
+  lo: number;
+  hi: number;
+  n: number;
+  meanForecast: number;
+  hitRate: number;
+}
+
+export interface TopicRow {
+  topic: string;
+  n: number;
+  you: number;
+  vsMarketN: number;
+  youVsMarket?: number;
+  market?: number;
+}
+
+export interface Summary {
+  mode: ScoringMode;
+  open: number;
+  resolved: number;
+  voided: number;
+  youAll?: number;
+  h2hN: number;
+  youH2H?: number;
+  marketH2H?: number;
+  /** marketH2H - youH2H: positive means you beat the market. */
+  edge?: number;
+  wins: number;
+  losses: number;
+  bins: CalibrationBin[];
+  topics: TopicRow[];
+  scored: ScoredForecast[];
+}
+
+const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : undefined);
+
+export function scoreOne(f: Forecast, mode: ScoringMode): ScoredForecast | null {
+  if (f.status !== "resolved" || !f.result) return null;
+  const yes = f.result === "yes";
+  const latest = { you: brier(f.forecast, yes), market: f.marketP !== undefined ? brier(f.marketP, yes) : undefined };
+  const time = timeWeighted(f, yes);
+  const active = mode === "time" ? { you: time.you, market: time.market, p: time.meanP } : { ...latest, p: f.forecast };
+  return { f, yes, latest, time, ...active };
+}
+
+export function summarize(all: Forecast[], mode: ScoringMode = "time", binCount = 10): Summary {
+  const scored = all.map((f) => scoreOne(f, mode)).filter((s): s is ScoredForecast => !!s);
+  const h2h = scored.filter((s) => s.market !== undefined);
+  const youH2H = mean(h2h.map((s) => s.you));
+  const marketH2H = mean(h2h.map((s) => s.market!));
+  const EPS = 1e-9;
+
+  const bins: CalibrationBin[] = [];
+  for (let i = 0; i < binCount; i++) {
+    const lo = i / binCount, hi = (i + 1) / binCount;
+    const inBin = scored.filter((s) => s.p >= lo && (i === binCount - 1 ? s.p <= hi : s.p < hi));
+    if (!inBin.length) continue;
+    bins.push({ lo, hi, n: inBin.length, meanForecast: mean(inBin.map((s) => s.p))!, hitRate: inBin.filter((s) => s.yes).length / inBin.length });
+  }
+
+  const byTopic = new Map<string, ScoredForecast[]>();
+  for (const s of scored) {
+    const t = s.f.topic ?? "(no topic)";
+    byTopic.set(t, [...(byTopic.get(t) ?? []), s]);
+  }
+  const topics: TopicRow[] = [...byTopic.entries()].map(([topic, ss]) => {
+    const h = ss.filter((s) => s.market !== undefined);
+    return { topic, n: ss.length, you: mean(ss.map((s) => s.you))!, vsMarketN: h.length, youVsMarket: mean(h.map((s) => s.you)), market: mean(h.map((s) => s.market!)) };
+  }).sort((a, b) => b.n - a.n || a.topic.localeCompare(b.topic));
+
+  return {
+    mode,
+    open: all.filter((f) => f.status === "open").length,
+    resolved: scored.length,
+    voided: all.filter((f) => f.status === "void").length,
+    youAll: mean(scored.map((s) => s.you)),
+    h2hN: h2h.length,
+    youH2H,
+    marketH2H,
+    edge: youH2H !== undefined && marketH2H !== undefined ? marketH2H - youH2H : undefined,
+    wins: h2h.filter((s) => s.you < s.market! - EPS).length,
+    losses: h2h.filter((s) => s.you > s.market! + EPS).length,
+    bins,
+    topics,
+    scored,
+  };
+}

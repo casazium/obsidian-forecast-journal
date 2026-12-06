@@ -1,0 +1,335 @@
+import { App, MarkdownView, Notice, Plugin, PluginSettingTab, Setting, SettingDefinitionItem, TFile, normalizePath } from "obsidian";
+import { MarketErrorEmbed, MarketEmbed } from "./embed";
+import { MarketHub } from "./hub";
+import { AttentionSettings, Observed } from "./journal/attention";
+import { AttentionBlock, CHANGED_EVENT, DashboardHost, ForecastDashboard, attentionItems } from "./journal/dashboard";
+import { inlineEditorExtension, inlinePostProcessor, saveAllDrafts } from "./journal/inline";
+import { NewForecastModal, ResolveForecastModal, UpdateForecastModal } from "./journal/modals";
+import { checkAllResolutions } from "./journal/resolver";
+import { ScoringMode } from "./journal/scoring";
+import { today } from "./journal/schema";
+import { forecastForFile, migrateHistories } from "./journal/store";
+import { parseSpec } from "./types";
+
+interface Settings {
+  folder: string;
+  autoCheckHours: number; // 0 = off
+  kalshiBaseUrl: string;
+  kalshiPollSeconds: number;
+  scoringMode: ScoringMode;
+  dueSoonDays: number;
+  staleDays: number;
+  driftPoints: number;
+  dailyNotice: boolean;
+}
+
+const DEFAULTS: Settings = {
+  folder: "Forecasts",
+  autoCheckHours: 6,
+  kalshiBaseUrl: "https://api.elections.kalshi.com/trade-api/v2",
+  kalshiPollSeconds: 30,
+  scoringMode: "time",
+  dueSoonDays: 7,
+  staleDays: 30,
+  driftPoints: 10,
+  dailyNotice: true,
+};
+
+/** Machine-written state, kept apart from settings in data.json. */
+interface State {
+  observed: Record<string, Observed>;
+  snoozed: Record<string, string>;
+  lastNoticeDay?: string;
+}
+
+const DASHBOARD_BLOCK = "```forecasts\n```\n";
+
+export default class ForecastJournalPlugin extends Plugin implements DashboardHost {
+  settings: Settings = { ...DEFAULTS };
+  state: State = { observed: {}, snoozed: {} };
+  hub!: MarketHub;
+  private statusEl!: HTMLElement;
+
+  // JournalHost / DashboardHost
+  kalshiBase = () => this.settings.kalshiBaseUrl;
+  folder = () => this.settings.folder;
+  scoringMode = () => this.settings.scoringMode;
+  attentionSettings = (): AttentionSettings => ({
+    dueSoonDays: this.settings.dueSoonDays, staleDays: this.settings.staleDays, driftPoints: this.settings.driftPoints,
+  });
+  observed = () => this.state.observed;
+  snoozed = () => this.state.snoozed;
+  recordObserved(path: string, p: number) { this.state.observed[path] = { p, at: Date.now() }; }
+  notifyChanged() { this.app.workspace.trigger(CHANGED_EVENT); }
+  async saveState() { await this.persist(); }
+  async snooze(path: string, days: number) {
+    const d = new Date(); d.setDate(d.getDate() + days);
+    this.state.snoozed[path] = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    await this.persist();
+    this.notifyChanged();
+  }
+
+  async onload() {
+    const data = ((await this.loadData()) ?? {}) as Partial<Settings> & { state?: Partial<State> };
+    const { state, ...settings } = data;
+    this.settings = { ...DEFAULTS, ...settings };
+    this.state = { observed: {}, snoozed: {}, ...(state ?? {}) };
+    this.hub = new MarketHub({
+      baseUrl: () => this.settings.kalshiBaseUrl,
+      pollSeconds: () => this.settings.kalshiPollSeconds,
+    });
+
+    this.registerMarkdownCodeBlockProcessor("market", (source, el, ctx) => {
+      const spec = parseSpec(source);
+      ctx.addChild(typeof spec === "string" ? new MarketErrorEmbed(el, spec) : new MarketEmbed(el, spec, this.hub));
+    });
+    this.registerMarkdownCodeBlockProcessor("forecasts", (_source, el, ctx) => {
+      ctx.addChild(new ForecastDashboard(el, this, ctx.sourcePath));
+    });
+    this.registerMarkdownCodeBlockProcessor("forecasts-attention", (_source, el, ctx) => {
+      ctx.addChild(new AttentionBlock(el, this, ctx.sourcePath));
+    });
+    // Inline forecasts: `fc 30% Question | market | date | #topic` anywhere in a note.
+    this.registerMarkdownPostProcessor(inlinePostProcessor(this));
+    this.registerEditorExtension(inlineEditorExtension(this));
+
+    this.registerDomEvent(activeDocument, "visibilitychange", () =>
+      this.hub.setDocumentVisible(activeDocument.visibilityState !== "hidden"));
+
+    this.statusEl = this.addStatusBarItem();
+    const refreshStatus = () => {
+      const s = this.hub.stats();
+      this.statusEl.setText(`Markets: ${s.running}/${s.feeds} live · WS ${s.socket}`);
+    };
+    this.hub.socket.onState = refreshStatus;
+    this.registerInterval(window.setInterval(refreshStatus, 2000));
+    refreshStatus();
+
+    this.addRibbonIcon("target", "Forecast dashboard", () => void this.openDashboard());
+
+    this.addCommand({ id: "new-forecast", name: "New forecast", callback: () => new NewForecastModal(this).open() });
+    this.addCommand({ id: "open-dashboard", name: "Open forecast dashboard", callback: () => void this.openDashboard() });
+    this.addCommand({
+      id: "update-forecast", name: "Update this forecast",
+      checkCallback: (checking) => this.withActiveForecast(checking, (file, f) => new UpdateForecastModal(this, file, f).open()),
+    });
+    this.addCommand({
+      id: "resolve-forecast", name: "Resolve this forecast",
+      checkCallback: (checking) => this.withActiveForecast(checking, (file, f) => new ResolveForecastModal(this, file, f).open()),
+    });
+    this.addCommand({
+      id: "insert-inline-forecast", name: "Insert inline forecast",
+      editorCallback: (editor) => {
+        const cur = editor.getCursor("from");
+        editor.replaceSelection("`fc 50% `");
+        editor.setCursor({ line: cur.line, ch: cur.ch + 8 }); // just before the closing backtick
+      },
+    });
+    this.addCommand({
+      id: "save-inline-forecasts", name: "Save inline forecasts in this note",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveViewOfType(MarkdownView)?.file;
+        if (!file) return false;
+        if (!checking) void saveAllDrafts(this, file).then((r) => new Notice(
+          r.saved || r.errors.length
+            ? `Saved ${r.saved} inline forecast${r.saved === 1 ? "" : "s"}.${r.errors.length ? `\n${r.errors.join("\n")}` : ""}`
+            : "No unsaved inline forecasts in this note."));
+        return true;
+      },
+    });
+    this.addCommand({ id: "check-resolutions", name: "Check market resolutions now", callback: () => void this.runCheck(true) });
+    this.addCommand({
+      id: "show-diagnostics", name: "Show market feed diagnostics",
+      callback: () => {
+        const s = this.hub.stats();
+        new Notice(`Feeds: ${s.feeds} (${s.running} running)\nPolymarket socket: ${s.socket}\nWS messages this session: ${s.wsMessages}`, 8000);
+      },
+    });
+
+    this.addSettingTab(new SettingsTab(this.app, this));
+
+    this.app.workspace.onLayoutReady(() => {
+      // Wait for the metadata cache before touching notes.
+      const start = async () => {
+        await migrateHistories(this.app);
+        if (this.settings.autoCheckHours > 0) await this.runCheck(false);
+        this.maybeDailyNotice();
+      };
+      window.setTimeout(() => void start(), 10_000);
+    });
+    this.registerInterval(window.setInterval(() => {
+      if (this.settings.autoCheckHours > 0) void this.runCheck(false);
+    }, Math.max(1, this.settings.autoCheckHours) * 3_600_000));
+  }
+
+  onunload() { this.hub?.dispose(); }
+
+  private withActiveForecast(checking: boolean, run: (file: TFile, f: NonNullable<ReturnType<typeof forecastForFile>>) => void): boolean {
+    const file = this.app.workspace.getActiveFile();
+    const f = forecastForFile(this.app, file);
+    if (!file || !f) return false;
+    if (f.status !== "open") return false; // only open forecasts can be updated or resolved
+    if (!checking) run(file, f);
+    return true;
+  }
+
+  /** At most once a day, if anything needs a look. Click it to open the dashboard. */
+  private maybeDailyNotice() {
+    if (!this.settings.dailyNotice || this.state.lastNoticeDay === today()) return;
+    const items = attentionItems(this);
+    if (!items.length) return;
+    this.state.lastNoticeDay = today();
+    void this.persist();
+    const counts = new Map<string, number>();
+    for (const it of items) counts.set(it.reasons[0].kind, (counts.get(it.reasons[0].kind) ?? 0) + 1);
+    const words: Record<string, string> = { overdue: "overdue", drift: "market moved", "due-soon": "due soon", stale: "stale" };
+    const detail = [...counts].map(([k, n]) => `${n} ${words[k]}`).join(" · ");
+    const n = new Notice(`◎ ${items.length} forecast${items.length === 1 ? "" : "s"} need${items.length === 1 ? "s" : ""} attention\n${detail}\nClick to open the dashboard.`, 15_000);
+    const el = n.messageEl;
+    el.addClass("fj-clickable");
+    el.addEventListener("click", () => void this.openDashboard());
+  }
+
+  /** Quiet unless something resolved (or the user asked). */
+  private async runCheck(userAsked: boolean) {
+    const r = await checkAllResolutions(this);
+    if (r.resolved.length) {
+      const list = r.resolved.slice(0, 5).map((x) => `• ${x.question}: ${x.result.toUpperCase()}`).join("\n");
+      new Notice(`${r.resolved.length} forecast${r.resolved.length === 1 ? "" : "s"} resolved:\n${list}`, 10_000);
+    } else if (userAsked) {
+      new Notice(`Checked ${r.checked} open market forecast${r.checked === 1 ? "" : "s"}: none resolved yet.${r.errors.length ? ` ${r.errors.length} errors (see console).` : ""}`);
+    }
+    if (r.errors.length) console.warn("[forecast-journal] resolution check errors", r.errors);
+  }
+
+  async openDashboard() {
+    const dir = normalizePath(this.settings.folder);
+    const path = normalizePath(`${dir}/Dashboard.md`);
+    let file = this.app.vault.getAbstractFileByPath(path);
+    if (!file) {
+      if (dir && !this.app.vault.getAbstractFileByPath(dir)) await this.app.vault.createFolder(dir);
+      file = await this.app.vault.create(path, DASHBOARD_BLOCK);
+    }
+    if (file instanceof TFile) {
+      const leaf = this.app.workspace.getLeaf(false);
+      await leaf.openFile(file);
+      // The dashboard is interactive; show it rendered.
+      const state = leaf.getViewState();
+      if (state.type === "markdown") await leaf.setViewState({ ...state, state: { ...state.state, mode: "preview" } });
+    }
+  }
+
+  private async persist() {
+    // Drop state for forecasts that no longer exist or have expired snoozes.
+    const t = today();
+    for (const [p, until] of Object.entries(this.state.snoozed)) if (until <= t) delete this.state.snoozed[p];
+    for (const p of Object.keys(this.state.observed)) if (!this.app.vault.getAbstractFileByPath(p)) delete this.state.observed[p];
+    await this.saveData({ ...this.settings, state: this.state });
+  }
+
+  async saveSettings() { await this.persist(); this.notifyChanged(); }
+}
+
+const NETWORK_NOTE = "Read-only market data: Kalshi (REST) and Polymarket (Gamma/CLOB REST + public WebSocket). No accounts, no API keys, no trading. Live prices are fetched only for market blocks on screen; resolution checks run on the schedule above.";
+
+type NumberKey = "autoCheckHours" | "dueSoonDays" | "staleDays" | "driftPoints" | "kalshiPollSeconds";
+const MIN: Record<NumberKey, number> = { autoCheckHours: 0, dueSoonDays: 0, staleDays: 1, driftPoints: 1, kalshiPollSeconds: 10 };
+
+class SettingsTab extends PluginSettingTab {
+  constructor(app: App, private plugin: ForecastJournalPlugin) { super(app, plugin); }
+
+  /** Obsidian 1.13+: declarative settings (searchable). Older versions use display() below. */
+  getSettingDefinitions(): SettingDefinitionItem[] {
+    const minMsg = (k: NumberKey) => (v: number) => (Number.isFinite(v) && v >= MIN[k] ? undefined : `Must be ${MIN[k]} or more`);
+    return [
+      { name: "Forecast folder", desc: "Where new forecast notes and the dashboard go. Notes with `type: forecast` anywhere in the vault are included.",
+        control: { type: "folder", key: "folder", defaultValue: DEFAULTS.folder } },
+      { name: "Check resolutions every (hours)", desc: "0 turns automatic checks off. Also runs shortly after startup. Takes effect after restart.",
+        control: { type: "number", key: "autoCheckHours", min: 0, step: "any", validate: minMsg("autoCheckHours") } },
+      { name: "Scoring", desc: "Time-weighted counts every forecast for as long as it stood, so a late correction can't erase an early miss. Latest scores only your final forecast.",
+        control: { type: "dropdown", key: "scoringMode", options: { time: "Time-weighted over your history", latest: "Latest forecast only" } } },
+      { type: "group", heading: "Reminders", items: [
+        { name: "Due soon (days)", desc: "Flag open forecasts this many days before their resolve date.",
+          control: { type: "number", key: "dueSoonDays", min: 0, validate: minMsg("dueSoonDays") } },
+        { name: "Stale after (days)", desc: "Flag open forecasts you haven't updated in this long.",
+          control: { type: "number", key: "staleDays", min: 1, validate: minMsg("staleDays") } },
+        { name: "Market moved (points)", desc: "Flag when a background check sees the market this many percentage points away from where it was at your last forecast.",
+          control: { type: "number", key: "driftPoints", min: 1, validate: minMsg("driftPoints") } },
+        { name: "Daily notice", desc: "Once a day after startup, show a notice if any forecast needs attention. Put a `forecasts-attention` code block in your daily note template for the same list there.",
+          control: { type: "toggle", key: "dailyNotice" } },
+      ] },
+      { type: "group", heading: "Market data", items: [
+        { name: "Kalshi poll interval (seconds)", desc: "For live Kalshi prices. Minimum 10.",
+          control: { type: "number", key: "kalshiPollSeconds", min: 10, validate: minMsg("kalshiPollSeconds") } },
+        { name: "Kalshi API base URL", desc: "Change this if Kalshi moves hosts.",
+          control: { type: "text", key: "kalshiBaseUrl", placeholder: DEFAULTS.kalshiBaseUrl } },
+        { name: "Network use", desc: NETWORK_NOTE },
+      ] },
+    ];
+  }
+
+  getControlValue(key: string): unknown {
+    return this.plugin.settings[key as keyof Settings];
+  }
+
+  /** Save through the plugin so its machine state (observed prices, snoozes) is kept alongside. */
+  async setControlValue(key: string, value: unknown): Promise<void> {
+    const s = this.plugin.settings as unknown as Record<string, unknown>;
+    if (key === "folder" || key === "kalshiBaseUrl") {
+      const v = typeof value === "string" ? value.trim() : "";
+      s[key] = v || DEFAULTS[key];
+    } else {
+      s[key] = value;
+    }
+    await this.plugin.saveSettings();
+  }
+
+  /** Fallback for Obsidian versions before 1.13. */
+  display() {
+    const { containerEl } = this;
+    containerEl.empty();
+    containerEl.createEl("p", {
+      cls: "setting-item-description",
+      text: NETWORK_NOTE.replace("schedule above", "schedule below"),
+    });
+    new Setting(containerEl).setName("Forecast folder").setDesc("Where new forecast notes and the dashboard go. Notes with `type: forecast` anywhere in the vault are included.")
+      .addText((t) => t.setValue(this.plugin.settings.folder).onChange(async (v) => {
+        this.plugin.settings.folder = v.trim() || DEFAULTS.folder; await this.plugin.saveSettings();
+      }));
+    new Setting(containerEl).setName("Check resolutions every (hours)").setDesc("0 turns automatic checks off. Also runs shortly after startup. Takes effect after restart.")
+      .addText((t) => t.setValue(String(this.plugin.settings.autoCheckHours)).onChange(async (v) => {
+        const n = Number(v);
+        if (Number.isFinite(n) && n >= 0) { this.plugin.settings.autoCheckHours = n; await this.plugin.saveSettings(); }
+      }));
+    new Setting(containerEl).setName("Scoring").setDesc("Time-weighted counts every forecast for as long as it stood, so a late correction can't erase an early miss. Latest scores only your final forecast.")
+      .addDropdown((d) => d.addOption("time", "Time-weighted over your history").addOption("latest", "Latest forecast only")
+        .setValue(this.plugin.settings.scoringMode).onChange(async (v) => {
+          this.plugin.settings.scoringMode = v as ScoringMode; await this.plugin.saveSettings();
+        }));
+
+    new Setting(containerEl).setName("Reminders").setHeading();
+    const num = (name: string, desc: string, key: "dueSoonDays" | "staleDays" | "driftPoints", min: number) =>
+      new Setting(containerEl).setName(name).setDesc(desc).addText((t) => t.setValue(String(this.plugin.settings[key])).onChange(async (v) => {
+        const n = Number(v);
+        if (Number.isFinite(n) && n >= min) { this.plugin.settings[key] = n; await this.plugin.saveSettings(); }
+      }));
+    num("Due soon (days)", "Flag open forecasts this many days before their resolve date.", "dueSoonDays", 0);
+    num("Stale after (days)", "Flag open forecasts you haven't updated in this long.", "staleDays", 1);
+    num("Market moved (points)", "Flag when a background check sees the market this many percentage points away from where it was at your last forecast.", "driftPoints", 1);
+    new Setting(containerEl).setName("Daily notice").setDesc("Once a day after startup, show a notice if any forecast needs attention. Put a `forecasts-attention` code block in your daily note template for the same list there.")
+      .addToggle((t) => t.setValue(this.plugin.settings.dailyNotice).onChange(async (v) => {
+        this.plugin.settings.dailyNotice = v; await this.plugin.saveSettings();
+      }));
+
+    new Setting(containerEl).setName("Market data").setHeading();
+    new Setting(containerEl).setName("Kalshi poll interval (seconds)").setDesc("For live Kalshi prices. Minimum 10.")
+      .addText((t) => t.setValue(String(this.plugin.settings.kalshiPollSeconds)).onChange(async (v) => {
+        const n = Number(v);
+        if (Number.isFinite(n) && n >= 10) { this.plugin.settings.kalshiPollSeconds = n; await this.plugin.saveSettings(); }
+      }));
+    new Setting(containerEl).setName("Kalshi API base URL").setDesc("Change this if Kalshi moves hosts.")
+      .addText((t) => t.setValue(this.plugin.settings.kalshiBaseUrl).onChange(async (v) => {
+        this.plugin.settings.kalshiBaseUrl = v.trim() || DEFAULTS.kalshiBaseUrl; await this.plugin.saveSettings();
+      }));
+  }
+}

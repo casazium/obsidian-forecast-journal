@@ -1,0 +1,340 @@
+import { Component, MarkdownRenderChild, Notice, TFile, debounce } from "obsidian";
+import { MarketHub, Subscription } from "../hub";
+import { headline, MarketSpec } from "../types";
+import { AttentionItem, AttentionSettings, Observed, needsAttention } from "./attention";
+import { InlineHost } from "./inline";
+import { NewForecastModal, ResolveForecastModal, UpdateForecastModal } from "./modals";
+import { ResolverHost, checkAllResolutions } from "./resolver";
+import { CalibrationBin, ScoringMode, Summary, summarize } from "./scoring";
+import { Forecast, fmtPct, isDue, today } from "./schema";
+import { listForecasts } from "./store";
+
+export interface DashboardHost extends ResolverHost, InlineHost {
+  hub: MarketHub;
+  scoringMode(): ScoringMode;
+  attentionSettings(): AttentionSettings;
+  observed(): Record<string, Observed>;
+  snoozed(): Record<string, string>;
+  snooze(path: string, days: number): Promise<void>;
+  openDashboard(): Promise<void>;
+}
+
+/** Workspace event fired when plugin state (observed prices, snoozes) changes. */
+export const CHANGED_EVENT = "forecast-journal:changed";
+
+export function attentionItems(host: DashboardHost): AttentionItem[] {
+  return needsAttention(listForecasts(host.app), host.observed(), host.snoozed(), host.attentionSettings());
+}
+
+/** The "needs attention" list, shared by the dashboard and the `forecasts-attention` block. */
+export function renderAttention(el: HTMLElement, host: DashboardHost, sourcePath: string, items: AttentionItem[]) {
+  const ul = el.createEl("ul", { cls: "fj-attn" });
+  for (const { f, reasons } of items) {
+    const li = ul.createEl("li", { cls: `fj-attn-item is-${reasons[0].kind}` });
+    const head = li.createDiv({ cls: "fj-attn-head" });
+    head.createEl("a", { text: f.question, cls: "fj-link" }).onclick = () =>
+      void host.app.workspace.openLinkText(f.path, sourcePath, false);
+    head.createSpan({ cls: "fj-muted", text: ` · you ${fmtPct(f.forecast)}${f.resolves ? ` · resolves ${f.resolves}` : ""}` });
+    const r = li.createEl("ul", { cls: "fj-attn-reasons" });
+    for (const reason of reasons) {
+      const ri = r.createEl("li", { cls: `is-${reason.kind}` });
+      ri.createSpan({ cls: "fj-attn-tag", text: LABEL[reason.kind] });
+      ri.createSpan({ text: ` ${reason.text}` });
+    }
+    const act = li.createDiv({ cls: "fj-attn-actions" });
+    const file = host.app.vault.getAbstractFileByPath(f.path);
+    if (!(file instanceof TFile)) continue;
+    act.createEl("button", { text: "Update", cls: "fj-small" }).onclick = () => new UpdateForecastModal(host, file, f).open();
+    act.createEl("button", { text: "Resolve", cls: "fj-small" }).onclick = () => new ResolveForecastModal(host, file, f).open();
+    if (reasons.some((x) => x.kind !== "overdue")) {
+      act.createEl("button", { text: "Snooze 7 days", cls: "fj-small" }).onclick = () => void host.snooze(f.path, 7);
+    }
+  }
+}
+
+const LABEL: Record<string, string> = { overdue: "Overdue", drift: "Market moved", "due-soon": "Due soon", stale: "Stale" };
+
+/** `forecasts-attention` block: the reminder list alone, e.g. for a daily note. */
+export class AttentionBlock extends MarkdownRenderChild {
+  constructor(el: HTMLElement, private host: DashboardHost, private sourcePath: string) { super(el); }
+  onload() {
+    const rerender = debounce(() => this.render(), 400, true);
+    this.registerEvent(this.host.app.metadataCache.on("changed", rerender));
+    this.registerEvent(this.host.app.metadataCache.on("resolved", rerender));
+    this.registerEvent(this.host.app.workspace.on(CHANGED_EVENT as "quit", rerender));
+    this.render();
+  }
+  private render() {
+    const el = this.containerEl;
+    el.empty();
+    el.addClass("fj-dash");
+    const items = attentionItems(this.host);
+    if (!items.length) { el.createDiv({ cls: "fj-muted", text: "◎ No forecasts need attention." }); return; }
+    const h = el.createDiv({ cls: "fj-attn-title" });
+    h.createSpan({ text: `◎ ${items.length} forecast${items.length === 1 ? "" : "s"} need${items.length === 1 ? "s" : ""} attention · ` });
+    h.createEl("a", { text: "dashboard", cls: "fj-link" }).onclick = () => void this.host.openDashboard();
+    renderAttention(el, this.host, this.sourcePath, items);
+  }
+}
+
+const SVG = "http://www.w3.org/2000/svg";
+const svgEl = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>, parent?: Element) => {
+  const e = activeDocument.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+  parent?.appendChild(e);
+  return e;
+};
+const b3 = (x?: number) => (x === undefined ? "—" : x.toFixed(3));
+
+/** Time-weighted mean of the market prices recorded with each forecast (undefined if any is missing). */
+function meanMarket(f: Forecast): number | undefined {
+  const h = [...f.history].sort((a, b) => a.t - b.t);
+  if (!h.every((x) => x.m !== undefined)) return undefined;
+  const end = Math.max(f.resolvedAt ?? h[h.length - 1].t, h[h.length - 1].t);
+  const w = h.map((x, i) => Math.max(0, (i + 1 < h.length ? h[i + 1].t : end) - x.t));
+  const tot = w.reduce((a, b) => a + b, 0);
+  if (!tot) return h[h.length - 1].m;
+  return w.reduce((a, wi, i) => a + (wi / tot) * h[i].m!, 0);
+}
+
+/** Live market price in a table cell; only streams while the cell is on screen. */
+class LiveCell extends Component {
+  private sub: Subscription | null = null;
+  private obs: IntersectionObserver | null = null;
+  constructor(private el: HTMLElement, private spec: MarketSpec, private hub: MarketHub, private yours: number) { super(); }
+  onload() {
+    this.el.setText("…");
+    this.sub = this.hub.subscribe(this.spec, (q) => {
+      const p = headline(q);
+      this.el.empty();
+      if (p === undefined) { this.el.setText(q.status === "error" ? "error" : "…"); this.el.title = q.error ?? ""; return; }
+      this.el.createSpan({ text: fmtPct(p) });
+      const gap = Math.round((this.yours - p) * 100);
+      if (gap !== 0) this.el.createSpan({ cls: "fj-muted", text: ` (you ${gap > 0 ? "+" : "−"}${Math.abs(gap)})` });
+      this.el.title = `${q.status} · ${q.transport === "stream" ? "streaming" : "polled"}`;
+    });
+    this.obs = new IntersectionObserver((es) => es.forEach((e) => this.sub?.setVisible(e.isIntersecting)));
+    this.obs.observe(this.el);
+  }
+  onunload() { this.obs?.disconnect(); this.sub?.unsubscribe(); }
+}
+
+export class ForecastDashboard extends MarkdownRenderChild {
+  private inner: Component | null = null;
+  private tooltip!: HTMLElement;
+
+  constructor(el: HTMLElement, private host: DashboardHost, private sourcePath: string) { super(el); }
+
+  onload() {
+    const rerender = debounce(() => this.render(), 400, true);
+    this.registerEvent(this.host.app.metadataCache.on("changed", rerender));
+    this.registerEvent(this.host.app.vault.on("delete", rerender));
+    this.registerEvent(this.host.app.vault.on("rename", rerender));
+    // The metadata cache may still be filling on startup.
+    this.registerEvent(this.host.app.metadataCache.on("resolved", rerender));
+    this.registerEvent(this.host.app.workspace.on(CHANGED_EVENT as "quit", rerender));
+    this.render();
+  }
+
+  onunload() { this.inner?.unload(); }
+
+  private open(path: string) {
+    void this.host.app.workspace.openLinkText(path, this.sourcePath, false);
+  }
+
+  private fileFor(f: Forecast): TFile | null {
+    const file = this.host.app.vault.getAbstractFileByPath(f.path);
+    return file instanceof TFile ? file : null;
+  }
+
+  private render() {
+    this.inner?.unload();
+    this.inner = new Component();
+    this.inner.load();
+    const root = this.containerEl;
+    root.empty();
+    root.addClass("fj-dash");
+    this.tooltip = root.createDiv({ cls: "fj-tooltip" });
+
+    const all = listForecasts(this.host.app);
+    const s = summarize(all, this.host.scoringMode());
+
+    this.renderHeader(root, s, all);
+    this.renderAttentionSection(root);
+    this.renderCalibration(root, s);
+    this.renderTopics(root, s);
+    this.renderOpen(root, all);
+    this.renderResolved(root, s);
+  }
+
+  private renderHeader(root: HTMLElement, s: Summary, all: Forecast[]) {
+    const bar = root.createDiv({ cls: "fj-actions" });
+    bar.createEl("button", { text: "New forecast", cls: "mod-cta" }).onclick = () => new NewForecastModal(this.host).open();
+    const check = bar.createEl("button", { text: "Check resolutions" });
+    check.onclick = async () => {
+      check.disabled = true; check.setText("Checking…");
+      try {
+        const r = await checkAllResolutions(this.host);
+        new Notice(`Checked ${r.checked} open market forecasts: ${r.resolved.length} resolved${r.errors.length ? `, ${r.errors.length} errors` : ""}.`);
+      } finally { check.disabled = false; check.setText("Check resolutions"); }
+    };
+
+    const tiles = root.createDiv({ cls: "fj-tiles" });
+    const tile = (label: string, value: string, sub: string) => {
+      const t = tiles.createDiv({ cls: "fj-tile" });
+      t.createDiv({ cls: "fj-tile-label", text: label });
+      t.createDiv({ cls: "fj-tile-value", text: value });
+      t.createDiv({ cls: "fj-tile-sub", text: sub });
+    };
+    if (s.edge !== undefined) {
+      const better = s.edge > 0, tie = Math.abs(s.edge) < 0.0005;
+      tile("You vs the market",
+        tie ? "Even" : `${better ? "▲" : "▼"} ${Math.abs(s.edge).toFixed(3)}`,
+        `${tie ? "Same" : better ? "Lower (better)" : "Higher (worse)"} Brier than the market over ${s.h2hN} question${s.h2hN === 1 ? "" : "s"} · won ${s.wins}, lost ${s.losses}`);
+    } else {
+      tile("You vs the market", "—", "Resolve a forecast that has a market to see this");
+    }
+    const how = s.mode === "time" ? "each forecast averaged over the time it stood" : "last forecast before resolution";
+    tile("Your Brier score", b3(s.youAll), s.resolved ? `Mean over ${s.resolved} resolved (${how}) · 0 is perfect, 0.25 is always 50%` : "No resolved forecasts yet");
+    const due = all.filter((f) => isDue(f)).length;
+    tile("Open", String(s.open), due ? `${due} past their resolve date` : `${s.voided ? `${s.voided} voided · ` : ""}none overdue`);
+    if (s.h2hN > 0 && s.h2hN < 20) root.createDiv({ cls: "fj-muted fj-note", text: `Only ${s.h2hN} scored head-to-head: differences this small are mostly luck. Keep going.` });
+  }
+
+  private renderAttentionSection(root: HTMLElement) {
+    const items = attentionItems(this.host);
+    if (!items.length) return;
+    root.createEl("h4", { text: `Needs attention (${items.length})` });
+    renderAttention(root, this.host, this.sourcePath, items);
+  }
+
+  private renderCalibration(root: HTMLElement, s: Summary) {
+    root.createEl("h4", { text: "Calibration" });
+    if (!s.bins.length) {
+      root.createDiv({ cls: "fj-muted", text: "Appears once forecasts resolve: are your 70%s right about 70% of the time?" });
+      return;
+    }
+    const wrap = root.createDiv({ cls: "fj-calib" });
+    this.calibrationChart(wrap.createDiv({ cls: "fj-chart" }), s.bins);
+
+    // Table view of the same data (accessible, and exact numbers).
+    const table = wrap.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
+    const hr = table.createEl("thead").createEl("tr");
+    for (const h of ["Your forecast", "Count", "Avg forecast", "Happened"]) hr.createEl("th", { text: h });
+    const tb = table.createEl("tbody");
+    for (const bin of s.bins) {
+      const tr = tb.createEl("tr");
+      tr.createEl("td", { text: `${Math.round(bin.lo * 100)}–${Math.round(bin.hi * 100)}%`, cls: "fj-num" });
+      tr.createEl("td", { text: String(bin.n), cls: "fj-num" });
+      tr.createEl("td", { text: fmtPct(bin.meanForecast), cls: "fj-num" });
+      tr.createEl("td", { text: fmtPct(bin.hitRate), cls: "fj-num" });
+    }
+  }
+
+  private calibrationChart(el: HTMLElement, bins: CalibrationBin[]) {
+    const W = 300, H = 260, L = 44, R = 12, T = 10, B = 40;
+    const pw = W - L - R, ph = H - T - B;
+    const x = (v: number) => L + v * pw, y = (v: number) => T + (1 - v) * ph;
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "fj-svg", role: "img", "aria-label": "Calibration: how often your forecasts came true at each probability" });
+    el.appendChild(svg);
+
+    for (const v of [0, 0.25, 0.5, 0.75, 1]) {
+      svgEl("line", { x1: x(0), x2: x(1), y1: y(v), y2: y(v), class: "fj-grid" }, svg);
+      svgEl("text", { x: L - 6, y: y(v) + 4, class: "fj-axis-label", "text-anchor": "end" }, svg).textContent = `${v * 100}%`;
+      svgEl("text", { x: x(v), y: H - B + 16, class: "fj-axis-label", "text-anchor": "middle" }, svg).textContent = `${v * 100}%`;
+    }
+    svgEl("line", { x1: x(0), y1: y(0), x2: x(1), y2: y(1), class: "fj-diag" }, svg);
+    svgEl("text", { x: x(0.62), y: y(0.62) - 6, class: "fj-axis-label fj-diag-label", transform: `rotate(-${(Math.atan(ph / pw) * 180) / Math.PI} ${x(0.62)} ${y(0.62) - 6})`, "text-anchor": "middle" }, svg)
+      .textContent = "perfectly calibrated";
+    svgEl("text", { x: L + pw / 2, y: H - 4, class: "fj-axis-title", "text-anchor": "middle" }, svg).textContent = "Your forecast";
+    svgEl("text", { x: 12, y: T + ph / 2, class: "fj-axis-title", "text-anchor": "middle", transform: `rotate(-90 12 ${T + ph / 2})` }, svg).textContent = "How often it happened";
+
+    const maxN = Math.max(...bins.map((b) => b.n));
+    for (const b of bins) {
+      const cx = x(b.meanForecast), cy = y(b.hitRate);
+      const r = 4 + 5 * Math.sqrt(b.n / maxN); // ≥ 8px markers, area grows with count
+      svgEl("circle", { cx, cy, r, class: "fj-dot" }, svg);
+      const hit = svgEl("circle", { cx, cy, r: Math.max(r + 6, 12), class: "fj-hit" }, svg);
+      const text = `${Math.round(b.lo * 100)}–${Math.round(b.hi * 100)}% bin · ${b.n} forecast${b.n === 1 ? "" : "s"}\nYou said ${fmtPct(b.meanForecast)} on average · happened ${fmtPct(b.hitRate)}`;
+      hit.addEventListener("mouseenter", () => this.showTip(text, hit));
+      hit.addEventListener("mouseleave", () => this.tooltip.removeClass("is-visible"));
+    }
+  }
+
+  private showTip(text: string, target: Element) {
+    const box = target.getBoundingClientRect(), host = this.containerEl.getBoundingClientRect();
+    this.tooltip.setText(text);
+    this.tooltip.setCssStyles({ left: `${box.left - host.left + box.width / 2}px`, top: `${box.top - host.top}px` });
+    this.tooltip.addClass("is-visible");
+  }
+
+  private renderTopics(root: HTMLElement, s: Summary) {
+    if (s.topics.length < 2 && !(s.topics.length === 1 && s.topics[0].topic !== "(no topic)")) return;
+    root.createEl("h4", { text: "By topic" });
+    const table = root.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
+    const hr = table.createEl("thead").createEl("tr");
+    for (const h of ["Topic", "Resolved", "Your Brier", "vs market (you / market)"]) hr.createEl("th", { text: h });
+    const tb = table.createEl("tbody");
+    for (const t of s.topics) {
+      const tr = tb.createEl("tr");
+      tr.createEl("td", { text: t.topic });
+      tr.createEl("td", { text: String(t.n), cls: "fj-num" });
+      tr.createEl("td", { text: b3(t.you), cls: "fj-num" });
+      tr.createEl("td", { cls: "fj-num", text: t.vsMarketN ? `${b3(t.youVsMarket)} / ${b3(t.market)} (n=${t.vsMarketN})` : "—" });
+    }
+  }
+
+  private renderOpen(root: HTMLElement, all: Forecast[]) {
+    const open = all.filter((f) => f.status === "open").sort((a, b) => (a.resolves ?? "9999").localeCompare(b.resolves ?? "9999"));
+    root.createEl("h4", { text: `Open forecasts (${open.length})` });
+    if (!open.length) { root.createDiv({ cls: "fj-muted", text: "None yet. Use New forecast." }); return; }
+    const table = root.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
+    const hr = table.createEl("thead").createEl("tr");
+    for (const h of ["Question", "You", "Market then", "Market now", "Resolves", ""]) hr.createEl("th", { text: h });
+    const tb = table.createEl("tbody");
+    const t = today();
+    for (const f of open) {
+      const tr = tb.createEl("tr");
+      const q = tr.createEl("td");
+      q.createEl("a", { text: f.question, cls: "fj-link" }).onclick = () => this.open(f.path);
+      if (f.topic) q.createSpan({ cls: "fj-chip", text: f.topic });
+      tr.createEl("td", { text: fmtPct(f.forecast), cls: "fj-num" });
+      tr.createEl("td", { text: fmtPct(f.marketP), cls: "fj-num" });
+      const now = tr.createEl("td", { cls: "fj-num" });
+      if (f.market) this.inner!.addChild(new LiveCell(now, f.market, this.host.hub, f.forecast));
+      else now.setText("—");
+      tr.createEl("td", { text: f.resolves ?? "—", cls: f.resolves && f.resolves <= t ? "fj-num fj-overdue" : "fj-num" });
+      const act = tr.createEl("td");
+      act.createEl("button", { text: "Update", cls: "fj-small" }).onclick = () => {
+        const file = this.fileFor(f);
+        if (file) new UpdateForecastModal(this.host, file, f).open();
+      };
+    }
+  }
+
+  private renderResolved(root: HTMLElement, s: Summary) {
+    if (!s.scored.length) return;
+    root.createEl("h4", { text: `Resolved (${s.scored.length})` });
+    const table = root.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
+    const hr = table.createEl("thead").createEl("tr");
+    const tw = s.mode === "time";
+    for (const h of ["Question", "Result", tw ? "You (avg)" : "You", tw ? "Market (avg)" : "Market", "Forecasts", "Your Brier", "Market Brier", ""]) hr.createEl("th", { text: h });
+    const tb = table.createEl("tbody");
+    const rows = [...s.scored].sort((a, b) => (b.f.resolvedOn ?? "").localeCompare(a.f.resolvedOn ?? ""));
+    for (const r of rows) {
+      const tr = tb.createEl("tr");
+      tr.createEl("td").createEl("a", { text: r.f.question, cls: "fj-link" }).onclick = () => this.open(r.f.path);
+      tr.createEl("td", { text: r.yes ? "Yes" : "No" });
+      tr.createEl("td", { text: fmtPct(r.p), cls: "fj-num" });
+      const mAvg = tw ? meanMarket(r.f) : r.f.marketP;
+      tr.createEl("td", { text: fmtPct(mAvg), cls: "fj-num" });
+      const n = r.f.history.length;
+      const hist = tr.createEl("td", { text: String(n), cls: "fj-num" });
+      hist.title = r.f.history.map((h) => `${new Date(h.t).toLocaleString()}: you ${fmtPct(h.p)}${h.m !== undefined ? `, market ${fmtPct(h.m)}` : ""}`).join("\n");
+      tr.createEl("td", { text: b3(r.you), cls: "fj-num" });
+      tr.createEl("td", { text: b3(r.market), cls: "fj-num" });
+      const verdict = r.market === undefined ? "" : r.you < r.market ? "✓ you" : r.you > r.market ? "market" : "tie";
+      tr.createEl("td", { text: verdict, cls: "fj-muted" });
+    }
+  }
+}

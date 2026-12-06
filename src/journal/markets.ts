@@ -1,0 +1,185 @@
+import { requestUrl } from "obsidian";
+import { ClobMidpoint, GammaEvent, GammaMarket, KalshiMarket, KalshiMarketResponse, parseList, toNum } from "../api";
+import { MarketSpec } from "../types";
+
+/**
+ * One-shot market reads for the journal: lookup/snapshot at forecast time, and resolution checks.
+ * (Live display reuses the streaming hub; these are plain REST calls, no keys.)
+ */
+
+const GAMMA = "https://gamma-api.polymarket.com";
+const CLOB = "https://clob.polymarket.com";
+
+export interface MarketInfo {
+  spec: MarketSpec;
+  title: string;
+  /** Probability for the tracked outcome right now (0..1), if the market has a price. */
+  p?: number;
+  /** Expected resolution / close date, YYYY-MM-DD. */
+  endDate?: string;
+  /** Polymarket: all outcome names, so the user can pick one. */
+  outcomes?: string[];
+  url?: string;
+}
+
+export type Resolution = { result: "yes" | "no" } | { result: "void" } | null;
+
+const num = toNum;
+const arr = parseList;
+const day = (iso?: string) => (iso ? iso.slice(0, 10) : undefined);
+
+async function getJson<T>(url: string): Promise<T> {
+  const res = await requestUrl({ url, throw: false });
+  if (res.status === 404) throw new Error("Market not found");
+  if (res.status === 429) throw new Error("Rate limited, try again shortly");
+  if (res.status >= 400) throw new Error(`HTTP ${res.status}`);
+  return res.json as T;
+}
+
+/**
+ * Accepts `kalshi:TICKER`, `polymarket:slug`, a bare Kalshi ticker, or a polymarket.com URL.
+ * Returns a spec, or an error message.
+ */
+export function parseMarketInput(input: string): MarketSpec | string {
+  const s = input.trim();
+  if (!s) return "Enter a market";
+  const pref = /^(kalshi|polymarket)\s*:\s*(\S+)$/i.exec(s);
+  if (pref) {
+    const provider = pref[1].toLowerCase() as MarketSpec["provider"];
+    return { provider, id: provider === "kalshi" ? pref[2].toUpperCase() : pref[2] };
+  }
+  const pm = /polymarket\.com\/(?:[a-z-]+\/)?(event|market)\/([^/?#]+)(?:\/([^/?#]+))?/i.exec(s);
+  if (pm) return { provider: "polymarket", id: pm[3] ?? pm[2] }; // event URL with one market also works (see gammaMarket)
+  if (/kalshi\.com/i.test(s)) {
+    const last = s.split(/[/?#]/).filter(Boolean).pop();
+    if (last && /^KX[A-Z0-9-]+$/i.test(last)) return { provider: "kalshi", id: last.toUpperCase() };
+    return "For Kalshi, paste the market ticker (e.g. KXWC-30-ESP) rather than the page URL";
+  }
+  if (/^KX[A-Z0-9.-]+$/i.test(s)) return { provider: "kalshi", id: s.toUpperCase() };
+  return "Use kalshi:<TICKER>, polymarket:<slug>, or a polymarket.com link";
+}
+
+export function specToString(s: MarketSpec): string {
+  return `${s.provider}:${s.id}`;
+}
+
+// ---------- Kalshi ----------
+
+async function kalshiMarket(base: string, ticker: string): Promise<KalshiMarket> {
+  const j = await getJson<KalshiMarketResponse | null>(`${base.replace(/\/$/, "")}/markets/${encodeURIComponent(ticker)}`);
+  if (!j?.market) throw new Error("Unexpected Kalshi response");
+  return j.market;
+}
+
+function kalshiP(m: KalshiMarket): number | undefined {
+  const b = num(m.yes_bid_dollars), a = num(m.yes_ask_dollars), l = num(m.last_price_dollars);
+  if (b !== undefined && a !== undefined && a > 0 && a - b <= 0.1) return (a + b) / 2;
+  return l && l > 0 ? l : b !== undefined && a !== undefined && a > 0 ? (a + b) / 2 : undefined;
+}
+
+// ---------- Polymarket ----------
+
+async function gammaMarket(slug: string): Promise<GammaMarket> {
+  // Note: `/markets?slug=` silently excludes closed markets; the path form returns open and closed.
+  try {
+    const m = await getJson<GammaMarket | null>(`${GAMMA}/markets/slug/${encodeURIComponent(slug)}`);
+    if (m?.slug) return m;
+  } catch (e) {
+    if ((e as Error).message !== "Market not found") throw e;
+  }
+  // Maybe it's an event slug: accept it if the event has exactly one market.
+  const ev = await getJson<GammaEvent[] | null>(`${GAMMA}/events?slug=${encodeURIComponent(slug)}`);
+  const e = Array.isArray(ev) ? ev[0] : undefined;
+  const ms = e?.markets ?? [];
+  if (ms.length === 1) return ms[0];
+  if (ms.length > 1) {
+    const sample = ms.slice(0, 4).map((x) => x.slug ?? "?").join(", ");
+    throw new Error(`That's an event with ${ms.length} markets. Use one market's slug, e.g. ${sample}`);
+  }
+  throw new Error(`Polymarket market "${slug}" not found`);
+}
+
+function outcomeIndex(outcomes: string[], outcome?: string): number {
+  if (!outcome) return 0;
+  const i = outcomes.findIndex((o) => o.toLowerCase() === outcome.toLowerCase());
+  if (i < 0) throw new Error(`Outcome "${outcome}" not in [${outcomes.join(", ")}]`);
+  return i;
+}
+
+// ---------- Public API ----------
+
+export async function lookup(spec: MarketSpec, kalshiBase: string): Promise<MarketInfo> {
+  if (spec.provider === "kalshi") {
+    const m = await kalshiMarket(kalshiBase, spec.id);
+    const base = m.title ?? spec.id;
+    const title = m.yes_sub_title && !base.includes(m.yes_sub_title) ? `${base} — ${m.yes_sub_title}` : base;
+    return {
+      spec: { provider: "kalshi", id: m.ticker ?? spec.id },
+      title,
+      p: kalshiP(m),
+      endDate: day(m.expected_expiration_time ?? m.close_time),
+    };
+  }
+  const m = await gammaMarket(spec.id);
+  const outcomes = arr(m.outcomes);
+  const idx = outcomeIndex(outcomes, spec.outcome);
+  const token = arr(m.clobTokenIds)[idx];
+  // Gamma prices lag; the CLOB midpoint is current.
+  let p: number | undefined;
+  if (token) {
+    try { p = num((await getJson<ClobMidpoint | null>(`${CLOB}/midpoint?token_id=${token}`))?.mid); } catch { /* fall back below */ }
+  }
+  if (p === undefined) p = num(arr(m.outcomePrices)[idx]);
+  const eventSlug = m.events?.[0]?.slug;
+  return {
+    spec: { provider: "polymarket", id: m.slug ?? spec.id, outcome: idx > 0 ? outcomes[idx] : undefined },
+    title: m.question ?? spec.id,
+    p,
+    endDate: day(m.endDate ?? m.endDateIso),
+    outcomes,
+    url: eventSlug ? `https://polymarket.com/event/${eventSlug}` : undefined,
+  };
+}
+
+/** Has the market resolved? Returns the result for the tracked outcome, or null if still open. */
+export async function checkResolution(spec: MarketSpec, kalshiBase: string): Promise<Resolution> {
+  if (spec.provider === "kalshi") {
+    const m = await kalshiMarket(kalshiBase, spec.id);
+    const r = (m.result ?? "").toLowerCase();
+    if (r === "yes" || r === "no") return { result: r };
+    if (r === "void" || r === "voided") return { result: "void" };
+    return null;
+  }
+  // Prefer `?slug=&closed=true`: uncached, matches only closed markets. Freshly closed markets can be
+  // missing from that query for a while, so fall back to the `/markets/slug/` path, which is CDN-cached for
+  // ~5 minutes: at worst it still says "open" and the forecast resolves on a later check.
+  const list = await getJson<GammaMarket[] | null>(`${GAMMA}/markets?slug=${encodeURIComponent(spec.id)}&closed=true`);
+  const m = (Array.isArray(list) && list[0]) || (await gammaMarket(spec.id));
+  if (!m || !m.closed) return null;
+  const prices = arr(m.outcomePrices).map(Number);
+  const winner = prices.findIndex((x) => x === 1);
+  const allSettled = prices.length > 0 && prices.every((x) => x === 0 || x === 1);
+  if (winner < 0 || !allSettled) return null; // closed but not yet settled (or disputed)
+  const idx = outcomeIndex(arr(m.outcomes), spec.outcome);
+  return { result: winner === idx ? "yes" : "no" };
+}
+
+export interface MarketCheck {
+  resolution: Resolution;
+  /** Current price for the tracked outcome while the market is still open. */
+  p?: number;
+}
+
+/** Resolution check plus the current price (for "the market moved since your forecast" reminders). */
+export async function checkMarket(spec: MarketSpec, kalshiBase: string): Promise<MarketCheck> {
+  if (spec.provider === "kalshi") {
+    const m = await kalshiMarket(kalshiBase, spec.id);
+    const r = (m.result ?? "").toLowerCase();
+    if (r === "yes" || r === "no") return { resolution: { result: r } };
+    if (r === "void" || r === "voided") return { resolution: { result: "void" } };
+    return { resolution: null, p: kalshiP(m) };
+  }
+  const resolution = await checkResolution(spec, kalshiBase);
+  if (resolution) return { resolution };
+  return { resolution: null, p: (await lookup(spec, kalshiBase)).p };
+}

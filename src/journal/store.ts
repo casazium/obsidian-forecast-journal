@@ -1,0 +1,180 @@
+import { App, TFile, normalizePath, stringifyYaml } from "obsidian";
+import { MarketSpec } from "../types";
+import { brier, timeWeighted } from "./scoring";
+import { HistoryPoint, formatPoint, parseHistory, synthesizeHistory } from "./history";
+import { Forecast, fmtPct, fromFrontmatter, nowStamp, today } from "./schema";
+import { specToString } from "./markets";
+
+export function listForecasts(app: App): Forecast[] {
+  const out: Forecast[] = [];
+  for (const file of app.vault.getMarkdownFiles()) {
+    const fm = app.metadataCache.getFileCache(file)?.frontmatter;
+    const f = fromFrontmatter(file.path, file.basename, fm);
+    if (f) out.push(f);
+  }
+  return out;
+}
+
+export function forecastForFile(app: App, file: TFile | null): Forecast | null {
+  if (!file) return null;
+  return fromFrontmatter(file.path, file.basename, app.metadataCache.getFileCache(file)?.frontmatter);
+}
+
+const round = (p: number) => Math.round(p * 10000) / 10000;
+
+function sanitizeName(q: string): string {
+  const s = q.replace(/[\\/:*?"<>|#^[\]]/g, "").replace(/\s+/g, " ").trim();
+  return (s.length > 80 ? s.slice(0, 80).trim() : s) || "Forecast";
+}
+
+async function uniquePath(app: App, folder: string, name: string): Promise<string> {
+  const dir = normalizePath(folder);
+  if (dir && !app.vault.getAbstractFileByPath(dir)) await app.vault.createFolder(dir);
+  for (let i = 1; ; i++) {
+    const p = normalizePath(`${dir ? dir + "/" : ""}${name}${i > 1 ? ` (${i})` : ""}.md`);
+    if (!app.vault.getAbstractFileByPath(p)) return p;
+  }
+}
+
+function logLine(kind: string, you?: number, market?: number, note?: string): string {
+  const parts = [nowStamp(), kind];
+  if (you !== undefined) parts.push(`me ${fmtPct(you, 1)}`);
+  if (market !== undefined) parts.push(`market ${fmtPct(market, 1)}`);
+  return `- ${parts.join(" · ")}${note ? ` — ${note}` : ""}`;
+}
+
+export interface NewForecast {
+  question: string;
+  forecast: number;
+  market?: MarketSpec;
+  marketP?: number;
+  resolves?: string;
+  topic?: string;
+  reasoning?: string;
+  /** Wikilink to the note this was captured from (inline forecasts). */
+  origin?: string;
+}
+
+const point = (p: number, m?: number): string =>
+  formatPoint({ t: Date.now(), p: round(p), ...(m !== undefined ? { m: round(m) } : {}) });
+
+export async function createForecast(app: App, folder: string, d: NewForecast): Promise<TFile> {
+  const fm: Record<string, unknown> = {
+    type: "forecast",
+    question: d.question,
+    ...(d.market ? { market: specToString(d.market) } : {}),
+    ...(d.market?.outcome ? { outcome: d.market.outcome } : {}),
+    forecast: round(d.forecast),
+    ...(d.marketP !== undefined ? { market_p: round(d.marketP) } : {}),
+    forecast_initial: round(d.forecast),
+    ...(d.marketP !== undefined ? { market_p_initial: round(d.marketP) } : {}),
+    created: today(),
+    updated: nowStamp(),
+    ...(d.resolves ? { resolves: d.resolves } : {}),
+    ...(d.topic ? { topic: d.topic } : {}),
+    ...(d.origin ? { origin: d.origin } : {}),
+    status: "open",
+    history: [point(d.forecast, d.marketP)],
+  };
+  const embed = d.market
+    ? ["```market", specToString(d.market), ...(d.market.outcome ? [`outcome: ${d.market.outcome}`] : []), "```", ""]
+    : [];
+  const body = [
+    ...embed,
+    "## Reasoning",
+    d.reasoning?.trim() || "- ",
+    "",
+    "## What would change my mind",
+    "- ",
+    "",
+    "## Log",
+    logLine("created", d.forecast, d.marketP),
+    "",
+  ].join("\n");
+  const path = await uniquePath(app, folder, sanitizeName(d.question));
+  return app.vault.create(path, `---\n${stringifyYaml(fm)}---\n\n${body}`);
+}
+
+/** Insert a line at the end of the "## Log" section (creating it if missing). */
+async function appendToSection(app: App, file: TFile, heading: string, line: string) {
+  await app.vault.process(file, (text) => {
+    const lines = text.split("\n");
+    const h = lines.findIndex((l) => l.trim().toLowerCase() === heading.toLowerCase());
+    if (h < 0) return `${text.replace(/\s*$/, "")}\n\n${heading}\n${line}\n`;
+    let end = h + 1;
+    while (end < lines.length && !/^#{1,6}\s/.test(lines[end])) end++;
+    let insertAt = end;
+    while (insertAt > h + 1 && lines[insertAt - 1].trim() === "") insertAt--;
+    lines.splice(insertAt, 0, line);
+    return lines.join("\n");
+  });
+}
+
+/** History currently stored in a note, or the best reconstruction from its Log + frontmatter. */
+async function currentHistory(app: App, file: TFile, fm: Record<string, unknown>): Promise<HistoryPoint[]> {
+  const stored = parseHistory(fm.history);
+  if (stored.length) return stored;
+  const f = forecastForFile(app, file);
+  if (!f) return [];
+  const text = await app.vault.cachedRead(file);
+  return synthesizeHistory(f, text);
+}
+
+export async function updateForecast(app: App, file: TFile, p: number, marketP: number | undefined, note?: string) {
+  const fmNow = app.metadataCache.getFileCache(file)?.frontmatter ?? {};
+  const prior = await currentHistory(app, file, fmNow);
+  await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+    fm.history = [...prior.map(formatPoint), point(p, marketP)];
+    fm.forecast = round(p);
+    if (marketP !== undefined) fm.market_p = round(marketP);
+    else delete fm.market_p; // never pair a new forecast with a stale market price
+    fm.updated = nowStamp();
+  });
+  await appendToSection(app, file, "## Log", logLine("updated", p, marketP, note));
+}
+
+export async function resolveForecast(app: App, file: TFile, result: "yes" | "no" | "void", source: string) {
+  const f = forecastForFile(app, file);
+  await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+    if (result === "void") { fm.status = "void"; delete fm.result; }
+    else { fm.status = "resolved"; fm.result = result; }
+    fm.resolved = today();
+    fm.resolved_at = nowStamp();
+    fm.resolution_source = source;
+  });
+  const label = result === "void" ? "VOID" : result.toUpperCase();
+  await appendToSection(app, file, "## Log", logLine(`resolved ${label} (${source})`));
+  if (!f || result === "void") return;
+  const yes = result === "yes";
+  const you = brier(f.forecast, yes);
+  const mkt = f.marketP !== undefined ? brier(f.marketP, yes) : undefined;
+  // The metadata cache may not have caught up with the write above, so pass the resolution time explicitly.
+  const tw = timeWeighted({ ...f, resolvedAt: Date.now() }, yes);
+  const verdictOf = (a: number, b?: number) => (b === undefined ? "" : a < b ? " You beat the market." : a > b ? " The market beat you." : " Tie with the market.");
+  const lines = [
+    `- Resolved **${label}** on ${today()}. Your last forecast was ${fmtPct(f.forecast, 1)}${f.marketP !== undefined ? `, the market ${fmtPct(f.marketP, 1)} at that time` : ""}.`,
+    `- Brier, last forecast: you ${you.toFixed(3)}${mkt !== undefined ? ` · market ${mkt.toFixed(3)}` : ""} (lower is better).${verdictOf(you, mkt)}`,
+  ];
+  if (tw.points > 1) {
+    lines.push(`- Brier, averaged over time (${tw.points} forecasts, each counted for as long as it stood): you ${tw.you.toFixed(3)}${tw.market !== undefined ? ` · market ${tw.market.toFixed(3)}` : ""}.${verdictOf(tw.you, tw.market)}`);
+  }
+  lines.push("- What did I get right?", "- What did I miss?");
+  const review = lines.join("\n");
+  await app.vault.process(file, (text) =>
+    /^## Review\s*$/m.test(text) ? text : `${text.replace(/\s*$/, "")}\n\n## Review\n${review}\n`);
+}
+
+/** One-time: give notes written before `history` existed a history field (from their Log lines). */
+export async function migrateHistories(app: App): Promise<number> {
+  let n = 0;
+  for (const file of app.vault.getMarkdownFiles()) {
+    const fm = app.metadataCache.getFileCache(file)?.frontmatter;
+    const f = fromFrontmatter(file.path, file.basename, fm);
+    if (!f || f.hasStoredHistory) continue;
+    const hist = synthesizeHistory(f, await app.vault.cachedRead(file));
+    if (!hist.length) continue;
+    await app.fileManager.processFrontMatter(file, (x: Record<string, unknown>) => { if (!x.history) x.history = hist.map(formatPoint); });
+    n++;
+  }
+  return n;
+}
