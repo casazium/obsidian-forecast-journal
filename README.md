@@ -10,9 +10,12 @@ Read-only: no accounts, no API keys, no trading.
 <sub>Screenshots use made-up example forecasts.</sub>
 
 ## Install
-Not yet in the community plugin directory. Until then:
-- **BRAT**: install the [BRAT](https://github.com/TfTHacker/obsidian42-brat) plugin, then
-  *Add beta plugin* → `casazium/obsidian-forecast-journal`.
+- **Community plugins**: search for "Forecast Journal" in *Settings → Community plugins → Browse*, then
+  install and enable it. Or open its [directory listing](https://community.obsidian.md/plugins/forecast-journal)
+  and choose *Add to Obsidian*.
+- **Beta versions, with BRAT**: install the [BRAT](https://github.com/TfTHacker/obsidian42-brat) plugin,
+  choose *Add beta plugin* → `casazium/obsidian-forecast-journal`, then enable *Forecast Journal* in
+  *Community plugins*.
 - **Manually**: download `main.js`, `manifest.json` and `styles.css` from the
   [latest release](https://github.com/casazium/obsidian-forecast-journal/releases/latest) into
   `<vault>/.obsidian/plugins/forecast-journal/`, then enable *Forecast Journal* in *Community plugins*.
