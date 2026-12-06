@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write # for the build-provenance attestation the Obsidian Community review checks
+  attestations: write
 
 jobs:
   release:
@@ -25,6 +27,12 @@ jobs:
         run: |
           v=$(node -p "require('./manifest.json').version")
           [ "$v" = "${GITHUB_REF_NAME}" ] || { echo "Tag ${GITHUB_REF_NAME} != manifest version $v"; exit 1; }
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            main.js
+            styles.css
       - name: Create release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -96,7 +96,7 @@
 /* ---------- Inline forecasts ---------- */
 /* Plain inline flow (not inline-flex) so a long chip wraps like text instead of jumping to its own line. */
 .fj-inline {
-  display: inline; -webkit-box-decoration-break: clone; box-decoration-break: clone;
+  display: inline;
   padding: 1px var(--size-4-2); border-radius: var(--radius-s);
   border: 1px solid var(--background-modifier-border); background: var(--background-secondary);
   font-size: 0.92em; line-height: 1.6; vertical-align: baseline;
@@ -109,7 +109,7 @@
 .fj-inline.is-error .fj-inline-icon { color: inherit; }
 .fj-inline-p { font-weight: var(--font-semibold); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fj-inline-q { color: var(--text-normal); }
-a.fj-inline-q { text-decoration: underline; text-decoration-color: var(--text-faint); }
+a.fj-inline-q { border-bottom: 1px solid var(--text-faint); }
 .fj-inline-meta { color: var(--text-muted); font-size: var(--font-ui-smaller); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fj-inline button.fj-inline-btn { font-size: var(--font-ui-smaller); padding: 0 var(--size-4-2); height: auto; line-height: 1.6; margin: 0 0 0 var(--size-4-2); }
 
