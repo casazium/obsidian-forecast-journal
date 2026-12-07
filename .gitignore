@@ -3,3 +3,6 @@ main.js
 *.js.map
 data.json
 .DS_Store
+
+# Community directory listing assets (screenshots, description), uploaded by hand
+listing/

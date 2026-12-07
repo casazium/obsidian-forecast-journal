@@ -292,8 +292,11 @@ chips, settings) need a real Obsidian window and are checked by hand.
 For a test vault, symlink or copy `main.js`, `manifest.json` and `styles.css` into
 `<vault>/.obsidian/plugins/forecast-journal/`.
 
-**Releasing:** `npm version patch` (updates `manifest.json` and `versions.json`), push the commit and the
-tag (no `v` prefix). The Release workflow builds and attaches the three files.
+**Releasing:** add the version's section to `CHANGELOG.md`, run `npm version patch` (updates `manifest.json`
+and `versions.json`), push the commit and the tag (no `v` prefix). The Release workflow builds and attaches
+the three files, with that `CHANGELOG.md` section as the release notes.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for bug reports, ideas and pull requests.
 
 ## License
 MIT
