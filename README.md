@@ -24,7 +24,7 @@ Requires Obsidian 1.8.7 or later. Desktop and mobile.
 
 ## Use
 
-![New forecast: look up a market and record your probability next to its price](docs/new-forecast.png)
+![New forecast: look up a market and give your probability, as a percentage or odds, next to its price](docs/new-forecast.png)
 - **New forecast** (command palette or the target ribbon icon): paste `kalshi:TICKER`, `polymarket:slug`, `manifold:slug`, or a
   kalshi.com, polymarket.com or manifold.markets link (optional), press Enter to look it up (fills question, end date, outcome), enter your probability.
   The market's price at that moment is saved next to yours.
@@ -114,6 +114,8 @@ answer away. The window keeps a running score against the market and, after five
 table. Practice answers are kept in the plugin's `data.json`, not as notes, so they never count in your
 real stats.
 
+![Practice: the answer, your Brier score and the market's a week before close](docs/practice.png)
+
 ### Inline forecasts
 
 ![Inline forecasts rendered as live chips in a note](docs/inline.png)
@@ -196,7 +198,7 @@ Notes created before `history` existed get it added once at startup, rebuilt fro
 
 ## Scoring
 
-![Calibration chart and per-topic scores](docs/calibration.png)
+![Calibration chart with error bars, and the Brier breakdown](docs/calibration.png)
 Brier score `(p − outcome)²` per resolved forecast (0 perfect, 0.25 = always 50%).
 
 By default scoring is **time-weighted**: each entry in `history` counts for as long as it stood (until

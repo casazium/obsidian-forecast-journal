@@ -1,0 +1,33 @@
+# Changelog
+
+## 0.2.0
+
+### New
+- **Manifold** as a third market, next to Kalshi and Polymarket: `manifold:slug` or a manifold.markets link.
+- **kalshi.com page links** work in the market field. An event with one market uses that market; an event with
+  several lists their tickers so you can pick one.
+- **Odds** wherever a probability goes: `3:1`, `1:3`, `3:1 against`, `1 in 4`, `+150`, `-200`. The field shows
+  the percentage it reads.
+- **Multiple-choice questions**: one answer out of several, on the same Brier scale as yes/no questions.
+- **Blind mode**: hide the market's price until you've given your own.
+- **Practice mode**: forecast popular yes/no questions that already resolved on Manifold, then see the answer,
+  your Brier score and the market's a week before close. Kept apart from your real stats.
+- **Bases view**: *Open forecasts base* creates `Forecasts.base` with Open, Due, Resolved and By topic
+  tables. Needs Obsidian 1.10.3 or later; the command is hidden before that.
+- **Per-forecast chart** of your probability and the market's over time.
+- **Calibration error bars**: the 95% plausible range for each bin, given how few forecasts are in it.
+- **Scoring**: what's in your Brier score (calibration error, discrimination, difficulty), skill scores
+  against the market and against always saying 50%, an optional log score, and a breakdown by time to
+  resolution.
+- **Exclude a forecast from stats** without deleting it, and include it again later.
+- **CSV export**, and **import** from Fatebook and PredictionBook.
+- **Change a forecast's resolve date** without making a new forecast.
+
+### Changed
+- **Late forecasts**, first made less than a week before the question resolved, are left out of your Brier,
+  log score and calibration (they still count against the market). The cutoff is a setting.
+- Polymarket markets that settle 50-50 resolve as void instead of staying open.
+- A new automatic-check interval applies right away, without restarting Obsidian.
+
+## Earlier versions
+See the [GitHub releases](https://github.com/casazium/obsidian-forecast-journal/releases).
