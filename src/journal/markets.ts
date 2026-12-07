@@ -1,5 +1,5 @@
 import { requestUrl } from "obsidian";
-import { ClobMidpoint, GammaEvent, GammaMarket, KalshiMarket, KalshiMarketResponse, MANIFOLD, ManifoldMarket, parseList, toNum } from "../api";
+import { ClobMidpoint, GammaEvent, GammaMarket, KalshiEventResponse, KalshiMarket, KalshiMarketResponse, MANIFOLD, ManifoldMarket, parseList, toNum } from "../api";
 import { MarketSpec, PREFIXED_SPEC, PROVIDER_NAME, makeSpec } from "../types";
 import { fmtPct } from "./schema";
 
@@ -57,8 +57,8 @@ async function getJson<T>(url: string): Promise<T> {
 }
 
 /**
- * Accepts `kalshi:TICKER`, `polymarket:slug`, `manifold:slug`, a bare Kalshi ticker, or a polymarket.com
- * or manifold.markets URL. Returns a spec, or an error message.
+ * Accepts `kalshi:TICKER`, `polymarket:slug`, `manifold:slug`, a bare Kalshi ticker, or a kalshi.com,
+ * polymarket.com or manifold.markets URL. Returns a spec, or an error message.
  */
 export function parseMarketInput(input: string): MarketSpec | string {
   const s = input.trim();
@@ -75,12 +75,23 @@ export function parseMarketInput(input: string): MarketSpec | string {
   const pm = /polymarket\.com\/(?:[a-z-]+\/)?(event|market)\/([^/?#]+)(?:\/([^/?#]+))?/i.exec(s);
   if (pm) return { provider: "polymarket", id: pm[3] ?? pm[2] }; // event URL with one market also works (see gammaMarket)
   if (/kalshi\.com/i.test(s)) {
-    const last = s.replace(/[?#].*$/, "").split("/").filter(Boolean).pop();
-    if (last && /^KX[A-Z0-9.-]+$/i.test(last)) return { provider: "kalshi", id: last.toUpperCase() };
-    return "For Kalshi, paste the market ticker (e.g. KXWC-30-ESP) rather than the page URL";
+    // kalshi.com/markets/<series>/<title>/<event or market ticker>, or kalshi.com/events/<ticker>. The
+    // ticker is last; an event with one market is looked up as that market (see kalshiLookup).
+    const parts = s.replace(/[?#].*$/, "").replace(/^.*?kalshi\.com\/?/i, "").split("/").filter(Boolean);
+    const last = parts[parts.length - 1];
+    // A series page (markets/<series>/<title>) has no ticker of its own: it lists events. Event and
+    // market tickers start with their series ticker, which tells the two apart.
+    const ticker = /^[A-Z0-9][A-Z0-9._-]*$/i.test(last ?? "");
+    const kind = (parts[0] ?? "").toLowerCase();
+    const ok = kind === "events" ? parts.length >= 2
+      : kind === "markets" && parts.length >= 3 && last.toLowerCase().startsWith(parts[1].toLowerCase());
+    if (ticker && ok) {
+      return { provider: "kalshi", id: last.toUpperCase() };
+    }
+    return "For Kalshi, paste an event's page link (kalshi.com/markets/<series>/<title>/<event>) or kalshi:<TICKER> (e.g. kalshi:KXWC-30-ESP)";
   }
   if (/^KX[A-Z0-9.-]+$/i.test(s)) return { provider: "kalshi", id: s.toUpperCase() };
-  return "Use kalshi:<TICKER>, polymarket:<slug>, manifold:<slug>, or a polymarket.com or manifold.markets link";
+  return "Use kalshi:<TICKER>, polymarket:<slug>, manifold:<slug>, or a kalshi.com, polymarket.com or manifold.markets link";
 }
 
 export function specToString(s: MarketSpec): string {
@@ -93,6 +104,31 @@ async function kalshiMarket(base: string, ticker: string): Promise<KalshiMarket>
   const j = await getJson<KalshiMarketResponse | null>(`${base.replace(/\/$/, "")}/markets/${encodeURIComponent(ticker)}`);
   if (!j?.market) throw new Error("Unexpected Kalshi response");
   return j.market;
+}
+
+/**
+ * For lookup: a market ticker, or an event ticker (what a kalshi.com page link ends in). An event with
+ * one market is that market; one with several is refused with some of its tickers to choose from.
+ */
+async function kalshiLookup(base: string, ticker: string): Promise<KalshiMarket> {
+  try {
+    return await kalshiMarket(base, ticker);
+  } catch (e) {
+    if ((e as Error).message !== "Market not found") throw e;
+  }
+  let ev: KalshiEventResponse | null;
+  try {
+    ev = await getJson<KalshiEventResponse | null>(`${base.replace(/\/$/, "")}/events/${encodeURIComponent(ticker)}?with_nested_markets=false`);
+  } catch (e) {
+    if ((e as Error).message === "Market not found") throw new Error(`Kalshi market or event "${ticker}" not found`);
+    throw e;
+  }
+  const ms = (Array.isArray(ev?.markets) ? ev.markets : []).filter((m) => typeof m?.ticker === "string" && m.ticker);
+  if (ms.length === 1) return ms[0];
+  if (!ms.length) throw new Error(`Kalshi event "${ticker}" has no markets`);
+  const open = ms.filter((m) => !m.status || ["active", "open", "initialized"].includes(m.status));
+  const sample = (open.length ? open : ms).slice(0, 4).map((m) => `kalshi:${m.ticker}${m.yes_sub_title ? ` (${m.yes_sub_title})` : ""}`).join(", ");
+  throw new Error(`That's a Kalshi event with ${ms.length} markets. Use one market's ticker, e.g. ${sample}`);
 }
 
 function kalshiP(m: KalshiMarket): number | undefined {
@@ -175,7 +211,7 @@ export async function lookup(spec: MarketSpec, kalshiBase: string): Promise<Mark
     };
   }
   if (spec.provider === "kalshi") {
-    const m = await kalshiMarket(kalshiBase, spec.id);
+    const m = await kalshiLookup(kalshiBase, spec.id);
     const base = m.title ?? spec.id;
     const title = m.yes_sub_title && !base.includes(m.yes_sub_title) ? `${base} — ${m.yes_sub_title}` : base;
     return {

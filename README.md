@@ -26,7 +26,7 @@ Requires Obsidian 1.8.7 or later. Desktop and mobile.
 
 ![New forecast: look up a market and record your probability next to its price](docs/new-forecast.png)
 - **New forecast** (command palette or the target ribbon icon): paste `kalshi:TICKER`, `polymarket:slug`, `manifold:slug`, or a
-  polymarket.com or manifold.markets link (optional), press Enter to look it up (fills question, end date, outcome), enter your probability.
+  kalshi.com, polymarket.com or manifold.markets link (optional), press Enter to look it up (fills question, end date, outcome), enter your probability.
   The market's price at that moment is saved next to yours.
 - **Odds** work wherever you type a probability (New forecast, Update, inline): `3:1` or
   `3 to 1` (75%), `1:3` or `3:1 against` (25%), `1 in 4` (25%), or a moneyline `+150` (40%) / `-200` (67%). The
@@ -240,7 +240,8 @@ with probabilities clamped to 1–99% (0 perfect, 0.693 = always 50%). It punish
 harder than Brier, and is shown against the market's when both were scored.
 
 ## Network use (disclosure)
-- **Kalshi**: `GET {base}/markets/{ticker}` (public REST). Live embeds poll every 30s (configurable).
+- **Kalshi**: `GET {base}/markets/{ticker}` (public REST). Live embeds poll every 30s (configurable). A
+  kalshi.com page link ends in an event ticker: looking it up also reads `GET {base}/events/{ticker}`.
 - **Polymarket**: `gamma-api.polymarket.com` (market lookup; resolution via `?slug=…&closed=true`, which is
   not CDN-cached), `clob.polymarket.com/midpoint` (current price at forecast time), and the public WebSocket
   `wss://ws-subscriptions-clob.polymarket.com/ws/market` for live embeds.

@@ -415,7 +415,7 @@ describe("saving inline forecasts", () => {
     await assert.rejects(saveDraft(h, "not fc", "n.md"), /Not a draft forecast/);
     await assert.rejects(saveDraft(h, "fc 30% Q | nonsense", "n.md"), /Didn't understand/);
     routes({});
-    await assert.rejects(saveDraft(h, "fc 30% Q | kalshi:KXNOPE", "n.md"), /Market not found/);
+    await assert.rejects(saveDraft(h, "fc 30% Q | kalshi:KXNOPE", "n.md"), /not found/);
   });
 
   it("saveAllDrafts saves every draft, skips saved ones, and collects errors", async () => {

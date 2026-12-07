@@ -24,7 +24,7 @@ describe("live market APIs", { timeout: 120_000 }, () => {
     try { await lookup({ provider: "polymarket", id: "will-marine-le-pen-win-the-2027-french-presidential-election", outcome: "Maybe" }, KB); eq("bad outcome rejected", false, true); }
     catch (e) { eq("bad outcome rejected", (e as Error).message.startsWith("Outcome"), true); }
     try { await lookup({ provider: "kalshi", id: "NOPE-NOPE" }, KB); eq("bad ticker rejected", false, true); }
-    catch (e) { eq("bad ticker rejected", (e as Error).message, "Market not found"); }
+    catch (e) { eq("bad ticker rejected", (e as Error).message, 'Kalshi market or event "NOPE-NOPE" not found'); }
     eq("open kalshi unresolved", await checkResolution({ provider: "kalshi", id: "KXWC-30-ESP" }, KB), null);
     const cmK = await checkMarket({ provider: "kalshi", id: "KXWC-30-ESP" }, KB);
     eq("checkMarket open kalshi -> price", [cmK.resolution, typeof cmK.p], [null, "number"]);
@@ -97,6 +97,21 @@ describe("live market APIs", { timeout: 120_000 }, () => {
     try { await lookup({ provider: "manifold", id: "definitely-not-a-real-question-xyz" }, KB); eq("nonexistent manifold rejected", false, true); }
     catch (e) { eq("nonexistent manifold rejected", /not found/.test((e as Error).message), true); }
   });
+  it("kalshi.com page links: an event ticker resolves to its market, or lists them", async () => {
+    console.log("— live: Kalshi events");
+    const ev = await fetch(`${KB}/events?status=open&limit=200&with_nested_markets=true`).then((r) => r.json());
+    const one = ev.events.find((e: any) => e.markets?.length === 1 && e.markets[0].ticker !== e.event_ticker);
+    if (one) {
+      const i = await lookup({ provider: "kalshi", id: one.event_ticker }, KB);
+      console.log("   single-market event", one.event_ticker, "->", i.spec.id, i.title, i.p);
+      eq("single-market event -> its market", i.spec.id, one.markets[0].ticker);
+    } else console.log("   (no single-market event open; skipped)");
+    try { await lookup({ provider: "kalshi", id: "KXWC-30" }, KB); eq("multi-market event refused", false, true); }
+    catch (e) { console.log("  ", (e as Error).message.slice(0, 120)); eq("multi-market event refused", /That's a Kalshi event with \d+ markets.*kalshi:KXWC-30-/.test((e as Error).message), true); }
+    try { await lookup({ provider: "kalshi", id: "KXNOPE-NOPE" }, KB); eq("unknown ticker refused", false, true); }
+    catch (e) { eq("unknown ticker refused", (e as Error).message, 'Kalshi market or event "KXNOPE-NOPE" not found'); }
+  });
+
   it("practice mode: a resolved Manifold question and its benchmark", async () => {
     console.log("— live: practice");
     const q = await fetchQuestion(new Set());

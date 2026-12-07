@@ -19,6 +19,11 @@ export interface KalshiMarket {
 export interface KalshiMarketResponse {
   market?: KalshiMarket;
 }
+/** Kalshi `GET /events/{event_ticker}?with_nested_markets=false`. */
+export interface KalshiEventResponse {
+  event?: { event_ticker?: string; title?: string };
+  markets?: KalshiMarket[];
+}
 
 /** Polymarket Gamma market. List-valued fields arrive as JSON-encoded strings. */
 export interface GammaMarket {

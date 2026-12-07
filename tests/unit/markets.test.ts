@@ -65,7 +65,7 @@ describe("Kalshi lookup", () => {
   });
 
   const errors: [string, unknown, RegExp][] = [
-    ["404", { status: 404 }, /Market not found$/],
+    ["404", { status: 404 }, /Kalshi market or event "KXTEST" not found$/],
     ["429", { status: 429 }, /Rate limited/],
     ["500", { status: 500 }, /Error: HTTP 500$/],
     ["no market field", { status: 200, json: { error: "x" } }, /Unexpected Kalshi response/],
@@ -77,6 +77,77 @@ describe("Kalshi lookup", () => {
       await assert.rejects(lookup(K, KB), msg);
     });
   }
+});
+
+describe("Kalshi lookup from an event ticker (a kalshi.com page link)", () => {
+  const E = { provider: "kalshi" as const, id: "KXEV-26" };
+  const mkt = (ticker: string, m: Record<string, unknown> = {}) => ({ ticker, title: "Event title", yes_sub_title: ticker.slice(-3), ...m });
+  const event = (markets: unknown) => ok({ event: { event_ticker: "KXEV-26", title: "Event title" }, markets });
+
+  it("uses an event's only market, saved under the market's ticker", async () => {
+    routes({ "/markets/KXEV-26": { status: 404 }, "/events/KXEV-26": event([mkt("KXEV-26-ONE", { yes_bid_dollars: "0.30", yes_ask_dollars: "0.34" })]) });
+    const i = await lookup(E, KB);
+    assert.deepEqual(i.spec, { provider: "kalshi", id: "KXEV-26-ONE" });
+    assert.ok(Math.abs(i.p! - 0.32) < 1e-9);
+    assert.deepEqual(__requests, [`${KB}/markets/KXEV-26`, `${KB}/events/KXEV-26?with_nested_markets=false`]);
+  });
+  it("doesn't ask for the event when the ticker is a market", async () => {
+    routes({ "/markets/KXEV-26": kalshiMarket({ ticker: "KXEV-26" }) });
+    await lookup(E, KB);
+    assert.equal(__requests.length, 1);
+  });
+  it("encodes the ticker and drops a trailing slash from the base", async () => {
+    routes({ "/markets/": { status: 404 }, "/events/": event([mkt("X")]) });
+    await lookup({ provider: "kalshi", id: "A B" }, KB + "/");
+    assert.equal(__requests[1], `${KB}/events/A%20B?with_nested_markets=false`);
+  });
+  it("lists open markets to choose from when there are several", async () => {
+    routes({ "/markets/": { status: 404 }, "/events/": event([
+      mkt("KXEV-26-OLD", { status: "settled" }), mkt("KXEV-26-AAA", { status: "active" }), mkt("KXEV-26-BBB", { yes_sub_title: "" }),
+      mkt("KXEV-26-CCC", { status: "open" }), mkt("KXEV-26-DDD", { status: "initialized" }), mkt("KXEV-26-EEE", { status: "active" }),
+    ]) });
+    await assert.rejects(lookup(E, KB), (e: Error) => {
+      assert.equal(e.message, "That's a Kalshi event with 6 markets. Use one market's ticker, e.g. kalshi:KXEV-26-AAA (AAA), kalshi:KXEV-26-BBB, kalshi:KXEV-26-CCC (CCC), kalshi:KXEV-26-DDD (DDD)");
+      return true;
+    });
+  });
+  it("falls back to closed markets when none are open", async () => {
+    routes({ "/markets/": { status: 404 }, "/events/": event([mkt("KXEV-26-A", { status: "settled", yes_sub_title: "A" }), mkt("KXEV-26-B", { status: "closed", yes_sub_title: "B" })]) });
+    await assert.rejects(lookup(E, KB), /with 2 markets\. Use one market's ticker, e\.g\. kalshi:KXEV-26-A \(A\), kalshi:KXEV-26-B \(B\)$/);
+  });
+  it("ignores market entries without a ticker", async () => {
+    routes({ "/markets/": { status: 404 }, "/events/": event([null, {}, { ticker: "" }, { ticker: 5 }, mkt("KXEV-26-ONE")]) });
+    assert.equal((await lookup(E, KB)).spec.id, "KXEV-26-ONE");
+  });
+  for (const [name, body] of [["no markets", []], ["markets missing", undefined], ["markets not a list", "x"]] as const) {
+    it(`refuses an event with ${name}`, async () => {
+      routes({ "/markets/": { status: 404 }, "/events/": ok({ event: {}, markets: body }) });
+      await assert.rejects(lookup(E, KB), /Kalshi event "KXEV-26" has no markets/);
+    });
+  }
+  it("refuses a null event body", async () => {
+    routes({ "/markets/": { status: 404 }, "/events/": ok(null) });
+    await assert.rejects(lookup(E, KB), /has no markets/);
+  });
+  it("says neither exists when both 404", async () => {
+    routes({});
+    await assert.rejects(lookup(E, KB), /^Error: Kalshi market or event "KXEV-26" not found$/);
+  });
+  it("passes on other market errors without trying the event", async () => {
+    routes({ "/markets/": { status: 500 }, "/events/": event([mkt("X")]) });
+    await assert.rejects(lookup(E, KB), /HTTP 500/);
+    assert.equal(__requests.length, 1);
+  });
+  it("passes on other event errors", async () => {
+    routes({ "/markets/": { status: 404 }, "/events/": { status: 429 } });
+    await assert.rejects(lookup(E, KB), /Rate limited/);
+  });
+  it("only lookup falls back: resolution checks use the saved market ticker", async () => {
+    routes({ "/markets/": { status: 404 }, "/events/": event([mkt("X", { result: "yes" })]) });
+    await assert.rejects(checkResolution(E, KB), /Market not found/);
+    await assert.rejects(checkMarket(E, KB), /Market not found/);
+    assert.ok(__requests.every((u) => !u.includes("/events/")));
+  });
 });
 
 describe("Polymarket lookup", () => {
