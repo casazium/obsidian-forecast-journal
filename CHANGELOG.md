@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- Fixes a promise-handling warning from the community directory's review (in the multiple-choice Resolve
+  dialog; no change in behavior).
+- The README now says which notes the plugin reads and edits.
+
 ## 0.2.0
 
 ### New
