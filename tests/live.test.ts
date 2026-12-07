@@ -49,6 +49,13 @@ describe("live market APIs", { timeout: 120_000 }, () => {
       eq(`pm ${settled.slug.slice(0, 34)} winner ${win}`, await checkResolution({ provider: "polymarket", id: settled.slug, outcome: win }, KB), { result: "yes" });
       eq(`pm ${settled.slug.slice(0, 34)} loser ${lose}`, await checkResolution({ provider: "polymarket", id: settled.slug, outcome: lose }, KB), { result: "no" });
     }
+    const recent: any[] = [];
+    for (let off = 0; off < 1000; off += 100) {
+      recent.push(...await (await fetch(`https://gamma-api.polymarket.com/markets?closed=true&order=closedTime&ascending=false&limit=100&offset=${off}`)).json());
+    }
+    const fifty = recent.find((m: any) => oldEnough(m) && JSON.parse(m.outcomePrices).every((x: string) => Number(x) === 0.5));
+    if (fifty) eq(`pm ${fifty.slug.slice(0, 34)} settled 50-50 → void`, await checkResolution({ provider: "polymarket", id: fifty.slug }, KB), { result: "void" });
+    else console.log("   (no market settled 50-50 in the sample; skipped)");
     // the 5-minute market type that the slug query can't find
     const upd = pc.find((m: any) => /updown/.test(m.slug) && oldEnough(m) && JSON.parse(m.outcomePrices).every((x: string) => x === "0" || x === "1"));
     if (upd) { const o = JSON.parse(upd.outcomes), pr = JSON.parse(upd.outcomePrices).map(Number);

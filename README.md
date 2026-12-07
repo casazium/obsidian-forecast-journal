@@ -47,6 +47,8 @@ Requires Obsidian 1.8.7 or later. Desktop and mobile.
   and logs it. Excluded forecasts still show in the open list (marked "not scored") so they get resolved,
   but count in no score, calibration bucket or breakdown; the dashboard says how many are left out.
 - Resolutions are also checked automatically ~10s after startup and every 6h (configurable).
+  A Polymarket market that settles 50-50 (each side pays half, e.g. for an abandoned match) resolves your
+  forecast as void, as a voided Kalshi market or cancelled Manifold question does.
   On resolution the note gets a `## Review` section with both Brier scores.
 - **Open forecast dashboard** (or the target ribbon icon): you-vs-market edge, your Brier, calibration chart
   (+ table), per-topic and time-to-resolution breakdowns, open forecasts with live market price, resolved list.

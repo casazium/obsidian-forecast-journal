@@ -187,8 +187,25 @@ describe("checkResolution", () => {
     assert.equal(await checkResolution(P, KB), null);
     routes({ "closed=true": settled("[]") });
     assert.equal(await checkResolution(P, KB), null);
-    routes({ "closed=true": settled('["0.5","0.5"]') });
+    routes({ "closed=true": settled('["0.5","0.49"]') });
     assert.equal(await checkResolution(P, KB), null);
+  });
+  it("Polymarket: a market settled 50-50 is void, whichever outcome you track", async () => {
+    for (const prices of ['["0.5","0.5"]', '["0.5", "0.5"]', '[".5","0.50"]', '["0.5","0.5","0.5"]']) {
+      routes({ "closed=true": settled(prices) });
+      assert.deepEqual(await checkResolution(P, KB), { result: "void" }, prices);
+      assert.deepEqual(await checkResolution({ ...P, outcome: "No" }, KB), { result: "void" }, prices);
+    }
+  });
+  it("Polymarket: 50-50 prices on a market that's still open mean nothing", async () => {
+    routes({ "closed=true": ok([]), "/markets/slug/": ok(gamma({ outcomePrices: '["0.5","0.5"]' })) });
+    assert.equal(await checkResolution(P, KB), null);
+  });
+  it("Polymarket: half-settled prices aren't 50-50", async () => {
+    for (const prices of ['["0.5","0"]', '["1","0.5"]', '["0.5","1"]']) {
+      routes({ "closed=true": settled(prices) });
+      assert.equal(await checkResolution(P, KB), null, prices);
+    }
   });
   it("Polymarket: falls back to the market path when the closed query misses", async () => {
     routes({ "closed=true": ok([]), "/markets/slug/": ok(gamma({ closed: true, outcomePrices: '["0","1"]' })) });
@@ -226,6 +243,10 @@ describe("checkMarket", () => {
   it("Polymarket: returns the result when settled", async () => {
     routes({ "closed=true": ok([gamma({ closed: true, outcomePrices: '["1","0"]' })]) });
     assert.deepEqual(await checkMarket(P, KB), { resolution: { result: "yes" } });
+  });
+  it("Polymarket: a 50-50 settlement is void, not a price", async () => {
+    routes({ "closed=true": ok([gamma({ closed: true, outcomePrices: '["0.5","0.5"]' })]) });
+    assert.deepEqual(await checkMarket(P, KB), { resolution: { result: "void" } });
   });
   it("Polymarket: returns the current price while open", async () => {
     routes({ "closed=true": ok([]), "/markets/slug/": ok(gamma()), midpoint: ok({ mid: "0.47" }) });

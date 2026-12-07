@@ -223,6 +223,9 @@ export async function checkResolution(spec: MarketSpec, kalshiBase: string): Pro
   const m = (Array.isArray(list) && list[0]) || (await gammaMarket(spec.id));
   if (!m || !m.closed) return null;
   const prices = arr(m.outcomePrices).map(Number);
+  // Settled 50-50 (Polymarket's answer to an unresolvable question, e.g. an abandoned match): every
+  // outcome pays half, so neither won. Like a cancelled market, that's void.
+  if (prices.length > 0 && prices.every((x) => x === 0.5)) return { result: "void" };
   const winner = prices.findIndex((x) => x === 1);
   const allSettled = prices.length > 0 && prices.every((x) => x === 0 || x === 1);
   if (winner < 0 || !allSettled) return null; // closed but not yet settled (or disputed)
