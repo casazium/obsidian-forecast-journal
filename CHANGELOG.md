@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+- Multiple-choice forecasts linked to a Polymarket event no longer list Polymarket's placeholder answers
+  ("Person P", "Other" and the like: listed but not trading, with no price). Picking one made the forecast
+  fail to save, and the count of answers trading was too high (128 instead of 47 for the French presidential
+  election). Placeholders also no longer keep a settled event from resolving.
+
 ## 0.3.0
 
 ### New
