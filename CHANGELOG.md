@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0
+
+### New
+- **Multiple-choice forecasts can link a Kalshi or Polymarket event** (one market per answer, like "Who will
+  be the next Pope?"). Look the event up in New forecast and tick the answers you want as options, up to 7;
+  the rest count as **Other**. The market's probability for each option is saved next to yours.
+- Update re-reads the event's prices; resolution is automatic when the event settles (the answer that settles
+  YES wins; an answer you didn't pick, or none of them, means Other).
+- The market is scored on multiple-choice questions too, so they count in **You vs the market**, and the
+  "market moved" reminder covers them.
+- The forecast chart draws the market as a dashed line per option; the dashboard shows the market for your
+  most likely option; the CSV export has the market's probabilities per option.
+- Blind mode covers events too: answers in alphabetical order, prices hidden until you save.
+
+### Changed
+- Looking up an event that has several markets with Yes / no selected now suggests Multiple choice.
+
 ## 0.2.2
 
 Better on phones:

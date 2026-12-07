@@ -1,7 +1,7 @@
 {
   "id": "forecast-journal",
   "name": "Forecast Journal",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "minAppVersion": "1.8.7",
   "description": "Record your probability forecasts, benchmark them against live Kalshi, Polymarket and Manifold prices, auto-resolve from the market, and track your calibration. Read-only, no accounts or API keys.",
   "author": "Casazium",
