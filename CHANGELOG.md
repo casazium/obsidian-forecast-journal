@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0
+
+### New
+- **Link a forecast to a market later.** *Link this forecast to a market* (or *Link* in the dashboard's open
+  list) links a yes/no forecast to a market, or a multiple-choice one to an event, after you've made it.
+  Your forecast stays as it is; the market's price is recorded next to it now, and you're compared with the
+  market from then on. Multiple-choice options are matched to the event's answers by name, with a dropdown
+  each to change it or make it Other. Settled and closed markets, events that have settled and markets
+  without a price are refused; you confirm a yes/no market asks your question (not its opposite), and are
+  warned about a big gap, about an option that would stand for every other answer, and about a forecast
+  that would be voided by an answer without an option.
+- Forecasts linked later are compared with the market only over the time since the link: in the edge,
+  wins and losses, topics, the Resolved list (marked "market since"), the review on resolution and the CSV
+  export (new columns `linked_at`, `your_brier_vs_market`, `your_log_score_vs_market`). Links made within the
+  late-forecast cutoff of resolving are marked "linked late".
+
 ## 0.4.0
 
 ### New
