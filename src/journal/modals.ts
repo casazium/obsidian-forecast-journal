@@ -2,7 +2,8 @@ import { App, ButtonComponent, DropdownComponent, Modal, Notice, Setting, TFile,
 import { MarketSpec } from "../types";
 import { MarketInfo, checkResolution, lookup, parseMarketInput } from "./markets";
 import { Forecast, fmtPct, parseProbability } from "./schema";
-import { createForecast, resolveForecast, updateForecast } from "./store";
+import { createForecast, importForecasts, resolveForecast, updateForecast } from "./store";
+import { ImportError, ImportResult, describeImport, parseImport } from "./importers";
 
 export interface JournalHost {
   app: App;
@@ -253,6 +254,71 @@ export class ResolveForecastModal extends Modal {
       .addButton((b) => b.setButtonText("No").onClick(() => void done("no", "manual")))
       .addButton((b) => b.setButtonText("Void").setTooltip("Question was cancelled or ambiguous: excluded from scores")
         .onClick(() => void done("void", "manual")));
+  }
+
+  onClose() { this.contentEl.empty(); }
+}
+
+/** Import forecasts from a Fatebook or PredictionBook export file. */
+export class ImportModal extends Modal {
+  private text = "";
+  private result: ImportResult | null = null;
+  private who: string | undefined;
+
+  constructor(private host: JournalHost, private done: () => void) { super(host.app); }
+
+  onOpen() {
+    const { contentEl } = this;
+    this.setTitle("Import forecasts");
+    contentEl.addClass("fj-modal");
+    contentEl.createEl("p", {
+      cls: "fj-muted",
+      text: "From Fatebook: the CSV from \"Export all your predictions\" in its menu. From PredictionBook: a JSON file saved from its API, or \"mine.csv\". Yes/no questions only; each becomes a forecast note. Importing the same file again skips what's already here.",
+    });
+    const input = contentEl.createEl("input", { type: "file", attr: { accept: ".csv,.json,text/csv,application/json" } });
+    const whoEl = contentEl.createDiv();
+    const info = contentEl.createDiv({ cls: "fj-info" });
+    const err = contentEl.createDiv({ cls: "fj-error" });
+    let btn!: ButtonComponent;
+    new Setting(contentEl).addButton((b) => {
+      btn = b.setButtonText("Import").setCta().setDisabled(true).onClick(async () => {
+        if (!this.result?.forecasts.length) return;
+        btn.setDisabled(true);
+        const r = await importForecasts(this.app, this.host.folder(), this.result.forecasts);
+        new Notice(`Imported ${r.created} forecast${r.created === 1 ? "" : "s"}${r.existing ? `; ${r.existing} were already imported` : ""}.`);
+        this.done();
+        this.close();
+      });
+    });
+
+    const parse = () => {
+      err.setText(""); info.setText(""); this.result = null;
+      try {
+        this.result = parseImport(this.text, this.who);
+        info.setText(describeImport(this.result));
+      } catch (e) {
+        err.setText(e instanceof ImportError ? e.message : `Couldn't read the file: ${(e as Error).message}`);
+      }
+      btn.setDisabled(!this.result?.forecasts.length);
+    };
+
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      this.text = await file.text();
+      this.who = undefined;
+      parse();
+      whoEl.empty();
+      const names = this.result?.forecasters ?? [];
+      if (names.length > 1) {
+        this.who = names[0];
+        new Setting(whoEl).setName("Which forecaster are you?").setDesc("The export has everyone's forecasts on questions you can see.")
+          .addDropdown((d) => {
+            for (const n of names) d.addOption(n, n);
+            d.setValue(names[0]).onChange((v) => { this.who = v; parse(); });
+          });
+      }
+    };
   }
 
   onClose() { this.contentEl.empty(); }

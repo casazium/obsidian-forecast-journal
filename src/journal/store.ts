@@ -1,7 +1,8 @@
 import { App, TFile, normalizePath, stringifyYaml } from "obsidian";
 import { MarketSpec } from "../types";
 import { brier, timeWeighted } from "./scoring";
-import { HistoryPoint, formatPoint, parseHistory, synthesizeHistory } from "./history";
+import { HistoryPoint, formatPoint, parseHistory, stamp, synthesizeHistory } from "./history";
+import { ImportSource, ImportedForecast } from "./importers";
 import { Forecast, fmtPct, fromFrontmatter, nowStamp, today } from "./schema";
 import { specToString } from "./markets";
 
@@ -188,6 +189,66 @@ export async function setExcluded(app: App, file: TFile, excluded: boolean) {
     else delete fm.exclude_from_stats;
   });
   await appendToSection(app, file, "## Log", logLine(excluded ? "excluded from stats" : "included in stats again"));
+}
+
+const SOURCE_NAME: Record<ImportSource, string> = { fatebook: "Fatebook", predictionbook: "PredictionBook" };
+
+/** `import_id` of every note already imported, so a second import of the same file skips them. */
+function importedIds(app: App): Set<string> {
+  const ids = new Set<string>();
+  for (const file of app.vault.getMarkdownFiles()) {
+    const v: unknown = app.metadataCache.getFileCache(file)?.frontmatter?.import_id;
+    if (typeof v === "string") ids.add(v);
+  }
+  return ids;
+}
+
+export const importId = (f: ImportedForecast) => `${f.source}:${f.id}`;
+
+/**
+ * Writes each imported forecast as a note in `folder` (a forecast note like any other, with no market),
+ * skipping any already imported. Returns how many were created and skipped.
+ */
+export async function importForecasts(app: App, folder: string, items: ImportedForecast[]): Promise<{ created: number; existing: number }> {
+  const have = importedIds(app);
+  let created = 0, existing = 0;
+  for (const f of items) {
+    const id = importId(f);
+    if (have.has(id)) { existing++; continue; }
+    have.add(id);
+    const first = f.history[0], last = f.history[f.history.length - 1];
+    const resolvedAt = f.status !== "open" ? f.resolvedAt ?? last.t : undefined;
+    const fm: Record<string, unknown> = {
+      type: "forecast",
+      question: f.question,
+      forecast: round(last.p),
+      forecast_initial: round(first.p),
+      created: stamp(first.t).slice(0, 10),
+      updated: stamp(last.t),
+      ...(f.resolves ? { resolves: f.resolves } : {}),
+      ...(f.topic ? { topic: f.topic } : {}),
+      status: f.status,
+      ...(f.result ? { result: f.result } : {}),
+      ...(resolvedAt !== undefined ? { resolved: stamp(resolvedAt).slice(0, 10), resolved_at: stamp(resolvedAt), resolution_source: f.source } : {}),
+      imported_from: SOURCE_NAME[f.source],
+      import_id: id,
+      history: f.history.map((h) => formatPoint({ t: h.t, p: round(h.p) })),
+    };
+    const outcome = f.status === "void" ? "void" : f.result ? `resolved ${f.result.toUpperCase()}` : "open";
+    const body = [
+      "```forecast-chart", "```", "",
+      "## Reasoning",
+      f.notes?.trim() || "- ",
+      "",
+      "## Log",
+      logLine(`imported from ${SOURCE_NAME[f.source]} (${f.history.length} forecast${f.history.length === 1 ? "" : "s"}, ${outcome})`),
+      "",
+    ].join("\n");
+    const path = await uniquePath(app, folder, sanitizeName(f.question));
+    await app.vault.create(path, `---\n${stringifyYaml(fm)}---\n\n${body}`);
+    created++;
+  }
+  return { created, existing };
 }
 
 /** One-time: give notes written before `history` existed a history field (from their Log lines). */

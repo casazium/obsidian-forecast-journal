@@ -79,6 +79,30 @@ template) flags open forecasts that are:
 Each has Update / Resolve / Snooze 7 days (snooze silences everything except overdue). Once a day after
 startup a notice summarises the list; click it to open the dashboard. All thresholds are in settings.
 
+### Export and import
+
+- **Export forecasts to CSV** writes two files to your forecast folder (re-running on the same day
+  overwrites them):
+  - `Forecast export YYYY-MM-DD.csv`: one row per forecast with question, topic, market, status, result,
+    dates, your latest and first probability, the market's, number of updates, your and the market's
+    Brier and log scores (per the scoring mode; blank until resolved) and whether it's excluded.
+  - `Forecast export YYYY-MM-DD history.csv`: one row per committed forecast (time, you, market).
+
+  Probabilities are fractions (0.35). Text that a spreadsheet would run as a formula (starting with
+  `=`, `+`, `-` or `@`) gets a leading `'`.
+- **Import forecasts from Fatebook or PredictionBook** turns each yes/no question in an export file into
+  a forecast note (no market, so it counts in your Brier and calibration but not in "you vs the market"):
+  - **Fatebook**: the CSV from *Export all your predictions* in Fatebook's menu. It holds everyone's
+    forecasts on questions you can see, so pick which forecaster you are. Every forecast you made
+    becomes a history entry; AMBIGUOUS becomes void; the first tag becomes the topic and the question's
+    notes its reasoning. Multiple-choice questions are skipped. Times are read as UTC.
+  - **PredictionBook** (retired in 2024; if you moved to Fatebook, use Fatebook's export instead): JSON
+    saved from its API (`/api/my_predictions`), with every confidence you gave, or `mine.csv`, which only
+    has each prediction's average confidence, so it comes in as a single forecast. Withdrawn predictions
+    become void.
+
+  Imported notes carry `imported_from` and `import_id`; importing the same file again skips them.
+
 ## Forecast note format
 Plain frontmatter, so Bases/Dataview can query it too:
 ```yaml
@@ -101,6 +125,7 @@ resolution_source: polymarket  # kalshi | polymarket | manual
 resolved_at: 2027-04-20 09:15
 origin: "[[Daily/2026-12-06]]"   # inline forecasts: the note it was written in
 exclude_from_stats: true       # optional: leave out of every score
+imported_from: Fatebook        # imported notes only, with import_id
 history:                       # every forecast you committed, with the market price at that moment
   - "2026-12-06 11:04 · me 33% · mkt 41.05%"
   - "2026-12-09 08:30 · me 30% · mkt 44%"
@@ -159,7 +184,8 @@ harder than Brier, and is shown against the market's when both were scored.
 - `src/journal/`: `schema.ts` (note format), `history.ts` (history field, migration from Log),
   `scoring.ts` (Brier, log score, skill, time-weighted, calibration, decomposition, topics, horizons, exclusions), `chart-model.ts` + `forecast-chart.ts`
   (per-forecast chart), `attention.ts` (reminder rules), `markets.ts`
-  (lookup / snapshot / resolution), `store.ts` (create / update / resolve notes), `inline-parse.ts` +
+  (lookup / snapshot / resolution), `store.ts` (create / update / resolve / import notes), `csv.ts` +
+  `export.ts` (CSV export), `importers.ts` (Fatebook / PredictionBook parsers), `inline-parse.ts` +
   `inline.ts` (inline chips: Reading view post-processor and Live Preview CodeMirror widget), `modals.ts`,
   `resolver.ts`, `dashboard.ts`.
 - `src/`: live market layer: `hub.ts` (one feed per market, paused when off screen), `polymarket.ts`,

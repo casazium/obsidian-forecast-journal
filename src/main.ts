@@ -5,11 +5,12 @@ import { AttentionSettings, Observed } from "./journal/attention";
 import { AttentionBlock, CHANGED_EVENT, DashboardHost, ForecastDashboard, attentionItems } from "./journal/dashboard";
 import { ForecastChartBlock } from "./journal/forecast-chart";
 import { inlineEditorExtension, inlinePostProcessor, saveAllDrafts } from "./journal/inline";
-import { NewForecastModal, ResolveForecastModal, UpdateForecastModal } from "./journal/modals";
+import { ImportModal, NewForecastModal, ResolveForecastModal, UpdateForecastModal } from "./journal/modals";
+import { exportCsv } from "./journal/export";
 import { checkAllResolutions } from "./journal/resolver";
 import { ScoringMode } from "./journal/scoring";
 import { today } from "./journal/schema";
-import { forecastForFile, migrateHistories, setExcluded } from "./journal/store";
+import { forecastForFile, listForecasts, migrateHistories, setExcluded } from "./journal/store";
 import { parseSpec } from "./types";
 
 interface Settings {
@@ -173,6 +174,16 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
         if (!checking) editor.replaceSelection(`${CHART_BLOCK}\n`);
         return true;
       },
+    });
+    this.addCommand({
+      id: "export-csv", name: "Export forecasts to CSV",
+      callback: () => void exportCsv(this.app, this.settings.folder, listForecasts(this.app), this.settings.scoringMode)
+        .then((paths) => new Notice(`Exported to ${paths.join(" and ")}.`))
+        .catch((e: Error) => new Notice(`Export failed: ${e.message}`)),
+    });
+    this.addCommand({
+      id: "import-forecasts", name: "Import forecasts from Fatebook or PredictionBook",
+      callback: () => new ImportModal(this, () => this.notifyChanged()).open(),
     });
     this.addCommand({ id: "check-resolutions", name: "Check market resolutions now", callback: () => void this.runCheck(true) });
     this.addCommand({
