@@ -130,7 +130,7 @@ npm install
 npm run dev        # watch build to main.js
 npm run lint       # eslint with eslint-plugin-obsidianmd (the community review rules)
 npm test           # offline unit tests (Node's test runner; no network)
-npm run test:coverage  # the same, with a coverage report; fails below 98% lines/branches, 100% functions
+npm run test:coverage  # the same, with a coverage report; fails below 98% of branches or 100% of functions
 npm run test:live  # also checks the real Kalshi and Polymarket APIs
 npm run build      # type-check + production build
 ```
