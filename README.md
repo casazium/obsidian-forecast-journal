@@ -49,7 +49,8 @@ Requires Obsidian 1.8.7 or later. Desktop and mobile.
   later find was ambiguous, a test entry, or one you'd rather not count. Sets `exclude_from_stats: true`
   and logs it. Excluded forecasts still show in the open list (marked "not scored") so they get resolved,
   but count in no score, calibration bucket or breakdown; the dashboard says how many are left out.
-- Resolutions are also checked automatically ~10s after startup and every 6h (configurable).
+- Resolutions are also checked automatically ~10s after startup and every 6h (configurable; a change
+  applies right away).
   A Polymarket market that settles 50-50 (each side pays half, e.g. for an abandoned match) resolves your
   forecast as void, as a voided Kalshi market or cancelled Manifold question does.
   On resolution the note gets a `## Review` section with both Brier scores.

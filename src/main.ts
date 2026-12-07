@@ -10,7 +10,7 @@ import { exportCsv } from "./journal/export";
 import { ensureBase } from "./journal/bases";
 import { PracticeChange, PracticeRecord, applyPractice } from "./journal/practice";
 import { PracticeModal } from "./journal/practice-modal";
-import { checkAllResolutions } from "./journal/resolver";
+import { AUTO_CHECK_TICK_MS, autoCheckDue, checkAllResolutions } from "./journal/resolver";
 import { ScoringMode } from "./journal/scoring";
 import { today } from "./journal/schema";
 import { forecastForFile, listForecasts, migrateHistories, setExcluded } from "./journal/store";
@@ -64,6 +64,8 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
   state: State = { observed: {}, snoozed: {} };
   hub!: MarketHub;
   private statusEl!: HTMLElement;
+  /** When resolutions were last checked (or the plugin started): the schedule counts from here. */
+  private lastCheckAt = Date.now();
 
   // JournalHost / DashboardHost
   kalshiBase = () => this.settings.kalshiBaseUrl;
@@ -239,9 +241,10 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
       };
       window.setTimeout(() => void start(), 10_000);
     });
+    // Checked every minute against the current setting, so changing it needs no restart.
     this.registerInterval(window.setInterval(() => {
-      if (this.settings.autoCheckHours > 0) void this.runCheck(false);
-    }, Math.max(1, this.settings.autoCheckHours) * 3_600_000));
+      if (autoCheckDue(Date.now(), this.lastCheckAt, this.settings.autoCheckHours)) void this.runCheck(false);
+    }, AUTO_CHECK_TICK_MS));
   }
 
   onunload() { this.hub?.dispose(); }
@@ -274,6 +277,7 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
 
   /** Quiet unless something resolved (or the user asked). */
   private async runCheck(userAsked: boolean) {
+    this.lastCheckAt = Date.now();
     const r = await checkAllResolutions(this);
     if (r.resolved.length) {
       const list = r.resolved.slice(0, 5).map((x) => `• ${x.question}: ${x.result.toUpperCase()}`).join("\n");
@@ -327,7 +331,7 @@ class SettingsTab extends PluginSettingTab {
     return [
       { name: "Forecast folder", desc: "Where new forecast notes and the dashboard go. Notes with `type: forecast` anywhere in the vault are included.",
         control: { type: "folder", key: "folder", defaultValue: DEFAULTS.folder } },
-      { name: "Check resolutions every (hours)", desc: "0 turns automatic checks off. Also runs shortly after startup. Takes effect after restart.",
+      { name: "Check resolutions every (hours)", desc: "0 turns automatic checks off. Also runs shortly after startup. Changes apply right away.",
         control: { type: "number", key: "autoCheckHours", min: 0, step: "any", validate: minMsg("autoCheckHours") } },
       { name: "Scoring", desc: "Time-weighted counts every forecast for as long as it stood, so a late correction can't erase an early miss. Latest scores only your final forecast.",
         control: { type: "dropdown", key: "scoringMode", options: { time: "Time-weighted over your history", latest: "Latest forecast only" } } },
@@ -385,7 +389,7 @@ class SettingsTab extends PluginSettingTab {
       .addText((t) => t.setValue(this.plugin.settings.folder).onChange(async (v) => {
         this.plugin.settings.folder = v.trim() || DEFAULTS.folder; await this.plugin.saveSettings();
       }));
-    new Setting(containerEl).setName("Check resolutions every (hours)").setDesc("0 turns automatic checks off. Also runs shortly after startup. Takes effect after restart.")
+    new Setting(containerEl).setName("Check resolutions every (hours)").setDesc("0 turns automatic checks off. Also runs shortly after startup. Changes apply right away.")
       .addText((t) => t.setValue(String(this.plugin.settings.autoCheckHours)).onChange(async (v) => {
         const n = Number(v);
         if (Number.isFinite(n) && n >= 0) { this.plugin.settings.autoCheckHours = n; await this.plugin.saveSettings(); }

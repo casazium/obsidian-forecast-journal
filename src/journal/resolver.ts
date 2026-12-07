@@ -16,6 +16,19 @@ export interface CheckReport {
   errors: { question: string; error: string }[];
 }
 
+/** How often the background timer asks whether a scheduled check is due. */
+export const AUTO_CHECK_TICK_MS = 60_000;
+
+/**
+ * Whether the scheduled resolution check should run now: on, and at least `hours` since the last check
+ * (or since startup). Asked every minute rather than baked into one long timer, so a change to the
+ * setting takes effect without a restart: shorter runs as soon as it's due, 0 stops it.
+ */
+export function autoCheckDue(now: number, lastAt: number, hours: number): boolean {
+  // NaN and Infinity come out false too.
+  return hours > 0 && now - lastAt >= hours * 3_600_000;
+}
+
 let running: Promise<CheckReport> | null = null;
 const GAP_MS = 250; // be gentle with the public APIs
 
