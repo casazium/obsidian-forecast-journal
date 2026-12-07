@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0
+
+### New
+- **Live event cards.** A ```` ```market ```` block given a Kalshi or Polymarket event (one market per answer)
+  shows all its answers live: most likely first (ranges in their own order), each with a bar, its price and
+  how far it has moved since the card started, plus what the answers add up to. Settled answers drop out;
+  once all have, the card says who won. Kalshi events are polled in one request; Polymarket answers stream,
+  up to 40 per card.
+- ```` ```market ```` blocks take page links and bare Kalshi tickers, as New forecast does.
+
+### Changed
+- A market that has never traded and has a wide spread now shows the mid of its bid and ask, not 0% (or its
+  bid). Live cards and journal entries now use the same price rule.
+- Cards that share a Polymarket answer all stay live: an event card and a card for one of its answers, or
+  two cards for one market written differently (with and without `outcome: Yes`), which used to stop each
+  other updating.
+- "Not found" in a market card now says "market or event".
+
 ## 0.3.1
 
 - Multiple-choice forecasts linked to a Polymarket event no longer list Polymarket's placeholder answers
