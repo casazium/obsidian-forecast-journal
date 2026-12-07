@@ -18,6 +18,7 @@ import { HistoryPoint, parseHistory, parseStamp, synthesizeHistory } from "./his
  *   resolved: 2027-03-19
  *   resolution_source: kalshi | polymarket | manual
  *   exclude_from_stats: true            # optional: keep out of every score on the dashboard
+ *   blind: true                         # made in blind mode, without seeing the market price
  *
  * Multiple choice (no market): `options` lists the answers, `forecast` / `forecast_initial` hold one
  * probability per option in the same order (summing to 100%), and `result` names the option that won.
@@ -52,6 +53,8 @@ export interface Forecast {
   origin?: string;
   /** `exclude_from_stats: true`: left out of every score, calibration and breakdown. */
   excluded: boolean;
+  /** `blind: true`: your first forecast was made without seeing the market price (blind mode). */
+  blind?: boolean;
   /**
    * Multiple choice only: the options, your latest and first probability for each (same order, summing
    * to 1), and the index of the option that won once resolved. `forecast` / `forecastInitial` then hold
@@ -193,6 +196,7 @@ export function fromFrontmatter(path: string, basename: string, fm: Record<strin
     source: str(fm.resolution_source),
     origin: str(fm.origin),
     excluded: truthy(fm.exclude_from_stats),
+    ...(truthy(fm.blind) ? { blind: true } : {}),
     history,
     hasStoredHistory: stored.length > 0,
   };

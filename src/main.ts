@@ -20,6 +20,7 @@ interface Settings {
   kalshiPollSeconds: number;
   scoringMode: ScoringMode;
   showLogScore: boolean;
+  blindMode: boolean;
   dueSoonDays: number;
   staleDays: number;
   driftPoints: number;
@@ -33,6 +34,7 @@ const DEFAULTS: Settings = {
   kalshiPollSeconds: 30,
   scoringMode: "time",
   showLogScore: false,
+  blindMode: false,
   dueSoonDays: 7,
   staleDays: 30,
   driftPoints: 10,
@@ -60,6 +62,7 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
   folder = () => this.settings.folder;
   scoringMode = () => this.settings.scoringMode;
   showLogScore = () => this.settings.showLogScore;
+  blindMode = () => this.settings.blindMode;
   attentionSettings = (): AttentionSettings => ({
     dueSoonDays: this.settings.dueSoonDays, staleDays: this.settings.staleDays, driftPoints: this.settings.driftPoints,
   });
@@ -298,6 +301,8 @@ class SettingsTab extends PluginSettingTab {
         control: { type: "dropdown", key: "scoringMode", options: { time: "Time-weighted over your history", latest: "Latest forecast only" } } },
       { name: "Show log score", desc: "Add a log score tile to the dashboard, alongside Brier. It punishes confident misses much harder, as Metaculus does.",
         control: { type: "toggle", key: "showLogScore" } },
+      { name: "Blind mode", desc: "Don't show the market price in New forecast until you've saved your own number, so it can't anchor you. You see it right after, and on every later update. Forecasts made this way are marked `blind: true`.",
+        control: { type: "toggle", key: "blindMode" } },
       { type: "group", heading: "Reminders", items: [
         { name: "Due soon (days)", desc: "Flag open forecasts this many days before their resolve date.",
           control: { type: "number", key: "dueSoonDays", min: 0, validate: minMsg("dueSoonDays") } },
@@ -359,6 +364,10 @@ class SettingsTab extends PluginSettingTab {
     new Setting(containerEl).setName("Show log score").setDesc("Add a log score tile to the dashboard, alongside Brier. It punishes confident misses much harder, as Metaculus does.")
       .addToggle((t) => t.setValue(this.plugin.settings.showLogScore).onChange(async (v) => {
         this.plugin.settings.showLogScore = v; await this.plugin.saveSettings();
+      }));
+    new Setting(containerEl).setName("Blind mode").setDesc("Don't show the market price in New forecast until you've saved your own number, so it can't anchor you. You see it right after, and on every later update. Forecasts made this way are marked `blind: true`.")
+      .addToggle((t) => t.setValue(this.plugin.settings.blindMode).onChange(async (v) => {
+        this.plugin.settings.blindMode = v; await this.plugin.saveSettings();
       }));
 
     new Setting(containerEl).setName("Reminders").setHeading();

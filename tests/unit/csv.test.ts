@@ -87,8 +87,9 @@ describe("CSV export", () => {
     assert.deepEqual(row('Will "X", happen?'), {
       question: 'Will "X", happen?', file: "F/open.md", topic: "Tech", options: undefined, market: "kalshi:KXA", outcome: undefined, status: "open", result: undefined,
       created: "2026-12-02", resolves: "2027-01-01", resolved: undefined, forecast: 0.3, market_p: 0.4, forecast_initial: 0.25, market_p_initial: 0.35,
-      updates: 2, your_brier: undefined, market_brier: undefined, your_log_score: undefined, market_log_score: undefined, excluded: "",
+      updates: 2, your_brier: undefined, market_brier: undefined, your_log_score: undefined, market_log_score: undefined, excluded: "", blind: "",
     });
+    assert.equal(Object.fromEntries(FORECAST_COLUMNS.map((c, i) => [c, forecastTable([forecast({ forecast: 0.3, blind: true })], "time")[1][i]])).blind, "yes");
     const d = row("Done?");
     assert.deepEqual([d.status, d.result, d.resolved, d.your_brier, d.market_brier, d.excluded], ["resolved", "yes", "2026-12-05", 0.04, undefined, "yes"]);
     assert.equal(d.your_log_score, 0.2231);

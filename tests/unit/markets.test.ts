@@ -2,7 +2,7 @@ import { KB, gamma, kalshiMarket, ok, routes } from "../helpers";
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { __requests, __setRequestHandler } from "obsidian";
-import { checkMarket, checkResolution, lookup } from "../../src/journal/markets";
+import { checkMarket, checkResolution, describeMarket, lookup, savedMessage } from "../../src/journal/markets";
 
 const K = { provider: "kalshi" as const, id: "KXTEST" };
 const P = { provider: "polymarket" as const, id: "test-market" };
@@ -230,5 +230,30 @@ describe("checkMarket", () => {
   it("Polymarket: returns the current price while open", async () => {
     routes({ "closed=true": ok([]), "/markets/slug/": ok(gamma()), midpoint: ok({ mid: "0.47" }) });
     assert.deepEqual(await checkMarket(P, KB), { resolution: null, p: 0.47 });
+  });
+});
+
+describe("blind mode messages", () => {
+  const info = { spec: { provider: "polymarket" as const, id: "slug", outcome: "No" }, title: "Will X?", p: 0.4106, endDate: "2027-01-01" };
+
+  it("shows the price after a lookup normally", () => {
+    assert.equal(describeMarket(info), "Polymarket: Will X? (No) · market now 41.1% · ends 2027-01-01");
+    assert.equal(describeMarket({ spec: { provider: "kalshi", id: "KXA" }, title: "A" }), "Kalshi: A · no price yet");
+  });
+  it("leaves the price out in blind mode, and says so", () => {
+    const text = describeMarket(info, true);
+    assert.equal(text, "Polymarket: Will X? (No) · price hidden until you save (blind mode) · ends 2027-01-01");
+    assert.doesNotMatch(text, /41/);
+    assert.doesNotMatch(describeMarket({ ...info, title: "Will X?", p: 0.07 }, true), /7%/);
+  });
+  it("reveals where the market was once you've saved", () => {
+    assert.equal(savedMessage(0.35, 0.52, true), "Forecast saved: 35%. The market was at 52%: you're 17 points below it.");
+    assert.equal(savedMessage(0.6, 0.59, true), "Forecast saved: 60%. The market was at 59%: you're 1 point above it.");
+    assert.equal(savedMessage(0.5, 0.501, true), "Forecast saved: 50%. The market was at 50%, exactly where you are.");
+  });
+  it("is the usual message otherwise, or without a market", () => {
+    assert.equal(savedMessage(0.35, 0.52), "Forecast saved: 35% (market 52%)");
+    assert.equal(savedMessage(0.35, undefined), "Forecast saved: 35%");
+    assert.equal(savedMessage(0.35, undefined, true), "Forecast saved: 35%");
   });
 });

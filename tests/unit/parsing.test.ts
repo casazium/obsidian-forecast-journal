@@ -72,6 +72,12 @@ describe("fromFrontmatter", () => {
     for (const v of [undefined, false, "false", "no", "0", 0, "", "maybe", null, ["true"], { a: 1 }]) assert.equal(ex(v), false, JSON.stringify(v));
   });
 
+  it("reads blind as a yes/no flag, absent unless set", () => {
+    const b = (v: unknown) => fm({ type: "forecast", forecast: 0.3, ...(v === undefined ? {} : { blind: v }) })!;
+    for (const v of [true, "yes", "true"]) assert.equal(b(v).blind, true);
+    for (const v of [undefined, false, "no", ""]) assert.ok(!("blind" in b(v)), String(v));
+  });
+
   it("truthy only accepts clear yeses", () => {
     assert.deepEqual([true, 1, "on"].map(truthy), [true, true, false]);
     assert.equal(truthy(2), false);

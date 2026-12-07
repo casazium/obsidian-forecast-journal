@@ -13,7 +13,7 @@ const list = (ps: number[] | undefined) => ps?.map((p) => p4(p)).join("; ");
 export const FORECAST_COLUMNS = [
   "question", "file", "topic", "options", "market", "outcome", "status", "result", "created", "resolves", "resolved",
   "forecast", "market_p", "forecast_initial", "market_p_initial", "updates", "your_brier", "market_brier",
-  "your_log_score", "market_log_score", "excluded",
+  "your_log_score", "market_log_score", "excluded", "blind",
 ] as const;
 
 export const HISTORY_COLUMNS = ["question", "file", "time", "you", "market"] as const;
@@ -31,7 +31,7 @@ export function forecastTable(all: Forecast[], mode: ScoringMode): (string | num
       f.question, f.path, f.topic, f.options?.join("; "), f.market ? specToString(f.market) : undefined, f.market?.outcome, f.status,
       f.options ? outcomeText(f) : f.result, f.created, f.resolves, f.resolvedOn,
       f.options ? list(f.probs) : p4(f.forecast), p4(f.marketP), f.options ? list(f.probsInitial) : p4(f.forecastInitial), p4(f.marketPInitial), f.history.filter((h) => h.t > 0).length,
-      p4(s?.you), p4(s?.market), p4(s?.logYou), p4(s?.logMarket), f.excluded ? "yes" : "",
+      p4(s?.you), p4(s?.market), p4(s?.logYou), p4(s?.logMarket), f.excluded ? "yes" : "", f.blind ? "yes" : "",
     ];
   });
   return [[...FORECAST_COLUMNS], ...rows];

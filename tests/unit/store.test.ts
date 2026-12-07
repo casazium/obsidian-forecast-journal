@@ -33,6 +33,20 @@ describe("createForecast", () => {
     assert.deepEqual([f.status, f.forecast, f.marketP, f.market?.outcome], ["open", 0.3333, 0.4106, "No"]);
   });
 
+  it("marks a forecast made in blind mode, but only if it has a market to be blind to", async () => {
+    const app = new FakeApp();
+    const mkt = { provider: "kalshi" as const, id: "KXA" };
+    const blind = await createForecast(app as never, "F", { question: "A?", forecast: 0.3, market: mkt, marketP: 0.5, blind: true });
+    assert.equal(app.fm(blind.path).blind, true);
+    assert.equal(forecastForFile(app as never, blind)!.blind, true);
+    const seen = await createForecast(app as never, "F", { question: "B?", forecast: 0.3, market: mkt, marketP: 0.5 });
+    const noMarket = await createForecast(app as never, "F", { question: "C?", forecast: 0.3, blind: true });
+    for (const f of [seen, noMarket]) {
+      assert.ok(!("blind" in app.fm(f.path)), f.path);
+      assert.ok(!("blind" in forecastForFile(app as never, f)!));
+    }
+  });
+
   it("leaves out everything optional", async () => {
     const app = new FakeApp();
     const file = await createForecast(app as never, "", { question: "Q", forecast: 0.5 });

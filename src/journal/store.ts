@@ -67,6 +67,8 @@ export interface NewForecast {
   reasoning?: string;
   /** Wikilink to the note this was captured from (inline forecasts). */
   origin?: string;
+  /** Made in blind mode: you hadn't seen the market price. Recorded as `blind: true`. */
+  blind?: boolean;
 }
 
 const point = (p: number, m?: number): string =>
@@ -106,6 +108,7 @@ export async function createForecast(app: App, folder: string, d: NewForecast): 
     ...(d.resolves ? { resolves: d.resolves } : {}),
     ...(d.topic ? { topic: d.topic } : {}),
     ...(d.origin ? { origin: d.origin } : {}),
+    ...(d.blind && d.market ? { blind: true } : {}),
     status: "open",
     history: [point(d.forecast, d.marketP)],
   };

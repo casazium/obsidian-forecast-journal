@@ -1,6 +1,6 @@
 import { App, ButtonComponent, DropdownComponent, Modal, Notice, Setting, TFile, TextComponent } from "obsidian";
 import { MarketSpec } from "../types";
-import { MarketInfo, checkResolution, lookup, parseMarketInput } from "./markets";
+import { MarketInfo, checkResolution, describeMarket, lookup, parseMarketInput, savedMessage } from "./markets";
 import { Forecast, MAX_OPTIONS, evenSplit, fmtPct, parseMultiInput, parseProbability } from "./schema";
 import { createForecast, importForecasts, resolveForecast, resolveMulti, updateForecast, updateMulti } from "./store";
 import { ImportError, ImportResult, describeImport, parseImport } from "./importers";
@@ -9,6 +9,8 @@ export interface JournalHost {
   app: App;
   kalshiBase(): string;
   folder(): string;
+  /** Hide the market price in New forecast until you've saved (optional: off if absent). */
+  blindMode?(): boolean;
 }
 
 const LOOKUP_FRESH_MS = 60_000;
@@ -164,11 +166,7 @@ export class NewForecastModal extends Modal {
     this.infoEl.empty();
     this.infoEl.toggleClass("fj-error", isError);
     if (msg) { this.infoEl.setText(msg); return; }
-    const i = this.info;
-    if (!i) return;
-    const prov = i.spec.provider === "kalshi" ? "Kalshi" : "Polymarket";
-    const side = i.spec.outcome ? ` (${i.spec.outcome})` : "";
-    this.infoEl.setText(`${prov}: ${i.title}${side} · market now ${fmtPct(i.p, 1)}${i.endDate ? ` · ends ${i.endDate}` : ""}`);
+    if (this.info) this.infoEl.setText(describeMarket(this.info, this.host.blindMode?.() ?? false));
   }
 
   private async doLookup(): Promise<MarketInfo | null> {
@@ -250,10 +248,11 @@ export class NewForecastModal extends Modal {
         resolves: this.resolves || undefined,
         topic: this.topic || undefined,
         reasoning: this.reasoning,
+        blind: this.host.blindMode?.() ?? false,
       });
       this.close();
       await this.app.workspace.getLeaf(false).openFile(file);
-      new Notice(`Forecast saved: ${fmtPct(p)}${info?.p !== undefined ? ` (market ${fmtPct(info.p)})` : ""}`);
+      new Notice(savedMessage(p, info?.p, this.host.blindMode?.() ?? false), 8000);
     } catch (e) {
       this.errorEl.setText((e as Error).message);
     } finally {

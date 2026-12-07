@@ -1,6 +1,7 @@
 import { requestUrl } from "obsidian";
 import { ClobMidpoint, GammaEvent, GammaMarket, KalshiMarket, KalshiMarketResponse, parseList, toNum } from "../api";
 import { MarketSpec } from "../types";
+import { fmtPct } from "./schema";
 
 /**
  * One-shot market reads for the journal: lookup/snapshot at forecast time, and resolution checks.
@@ -20,6 +21,25 @@ export interface MarketInfo {
   /** Polymarket: all outcome names, so the user can pick one. */
   outcomes?: string[];
   url?: string;
+}
+
+/**
+ * The line New forecast shows after a lookup: "Polymarket: Title (No) · market now 41% · ends 2027-01-01".
+ * In blind mode the price is left out (and says so), so it can't anchor the number you're about to give.
+ */
+export function describeMarket(i: MarketInfo, blind = false): string {
+  const prov = i.spec.provider === "kalshi" ? "Kalshi" : "Polymarket";
+  const side = i.spec.outcome ? ` (${i.spec.outcome})` : "";
+  const price = blind ? " · price hidden until you save (blind mode)" : i.p !== undefined ? ` · market now ${fmtPct(i.p, 1)}` : " · no price yet";
+  return `${prov}: ${i.title}${side}${price}${i.endDate ? ` · ends ${i.endDate}` : ""}`;
+}
+
+/** The message after saving: in blind mode, the reveal of where the market was. */
+export function savedMessage(p: number, marketP: number | undefined, blind = false): string {
+  if (marketP === undefined) return `Forecast saved: ${fmtPct(p)}`;
+  if (!blind) return `Forecast saved: ${fmtPct(p)} (market ${fmtPct(marketP)})`;
+  const gap = Math.round((p - marketP) * 100);
+  return `Forecast saved: ${fmtPct(p)}. The market was at ${fmtPct(marketP)}${gap ? `: you're ${Math.abs(gap)} point${Math.abs(gap) === 1 ? "" : "s"} ${gap > 0 ? "above" : "below"} it` : ", exactly where you are"}.`;
 }
 
 export type Resolution = { result: "yes" | "no" } | { result: "void" } | null;

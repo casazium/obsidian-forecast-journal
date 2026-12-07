@@ -28,6 +28,11 @@ Requires Obsidian 1.8.7 or later. Desktop and mobile.
 - **New forecast** (command palette or the target ribbon icon): paste `kalshi:TICKER`, `polymarket:slug` or a polymarket.com link
   (optional), press Enter to look it up (fills question, end date, outcome), enter your probability.
   The market's price at that moment is saved next to yours.
+- **Blind mode** (setting, off by default): New forecast doesn't show the market price until you've saved
+  your own number, so it can't anchor you; the message after saving tells you where the market was. As on
+  Metaculus, it only covers your first forecast: after that the price shows in the note, the dashboard
+  and on updates. Forecasts made this way get `blind: true`, so you can compare them with the rest (it's
+  a column in the CSV export too).
 - **Update this forecast**: new probability + what changed; re-reads the market so the pair stays simultaneous.
   Appends to the note's `## Log`.
 - **Resolve this forecast**: uses the market's result if it has settled; otherwise Yes / No / Void manually.
@@ -151,6 +156,7 @@ resolved_at: 2027-04-20 09:15
 origin: "[[Daily/2026-12-06]]"   # inline forecasts: the note it was written in
 exclude_from_stats: true       # optional: leave out of every score
 imported_from: Fatebook        # imported notes only, with import_id
+blind: true                    # made in blind mode, without seeing the market price
 history:                       # every forecast you committed, with the market price at that moment
   - "2026-12-06 11:04 · me 33% · mkt 41.05%"
   - "2026-12-09 08:30 · me 30% · mkt 44%"
