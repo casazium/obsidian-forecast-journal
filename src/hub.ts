@@ -1,3 +1,5 @@
+import { detectKind } from "./detect";
+import { KalshiEventFeed, PolymarketEventFeed } from "./event-feeds";
 import { Feed } from "./feed";
 import { KalshiFeed, KalshiOptions } from "./kalshi";
 import { ManifoldFeed } from "./manifold";
@@ -25,6 +27,8 @@ const IDLE_DISPOSE_MS = 60_000; // keep a feed (and its history) briefly after i
 export class MarketHub {
   readonly socket = new PolymarketSocket();
   private entries = new Map<string, Entry>();
+  /** What each block's spec turned out to be (market, one-market event, or event), per session. */
+  private kinds = new Map<string, Promise<MarketSpec>>();
   private docVisible = activeDocument.visibilityState !== "hidden";
 
   constructor(private kalshi: KalshiOptions) {}
@@ -33,8 +37,10 @@ export class MarketHub {
     const key = specKey(spec);
     let e = this.entries.get(key);
     if (!e) {
-      const feed = spec.provider === "kalshi" ? new KalshiFeed(spec.id, this.kalshi)
+      const event = spec.kind === "event";
+      const feed = spec.provider === "kalshi" ? (event ? new KalshiEventFeed(spec.id, this.kalshi) : new KalshiFeed(spec.id, this.kalshi))
         : spec.provider === "manifold" ? new ManifoldFeed(spec.id, this.kalshi.pollSeconds)
+        : event ? new PolymarketEventFeed(spec.id, this.socket)
         : new PolymarketFeed(spec.id, spec.outcome, this.socket);
       e = { feed, visible: new Set(), subs: 0, disposeTimer: null };
       this.entries.set(key, e);
@@ -66,6 +72,21 @@ export class MarketHub {
         }
       },
     };
+  }
+
+  /**
+   * What a block's spec names (see detectKind), looked up once per session and shared by every block
+   * with that spec. A failed lookup (rate limit, network) isn't kept, so the next try asks again.
+   */
+  resolve(spec: MarketSpec): Promise<MarketSpec> {
+    const key = specKey(spec);
+    let p = this.kinds.get(key);
+    if (!p) {
+      p = detectKind(spec, this.kalshi.baseUrl());
+      this.kinds.set(key, p);
+      p.catch(() => { if (this.kinds.get(key) === p) this.kinds.delete(key); });
+    }
+    return p;
   }
 
   setDocumentVisible(v: boolean) {

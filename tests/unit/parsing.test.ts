@@ -298,22 +298,44 @@ describe("market blocks (parseSpec)", () => {
   it("parses a manifold block, ignoring an outcome line (yes/no questions only)", () =>
     assert.deepEqual(parseSpec("manifold:Some-Slug\noutcome: No"), { provider: "manifold", id: "Some-Slug" }));
   it("ignores an outcome line for kalshi too", () => assert.deepEqual(parseSpec("kalshi:kxa\noutcome: No"), { provider: "kalshi", id: "KXA" }));
+  it("takes a page link or a bare Kalshi ticker, as New forecast does", () => {
+    assert.deepEqual(parseSpec("https://kalshi.com/markets/kxnewpope/next-pope/kxnewpope-70"), { provider: "kalshi", id: "KXNEWPOPE-70" });
+    assert.deepEqual(parseSpec("https://polymarket.com/event/next-french-presidential-election"), { provider: "polymarket", id: "next-french-presidential-election" });
+    assert.deepEqual(parseSpec("https://polymarket.com/event/ev/some-market\noutcome: No"), { provider: "polymarket", id: "some-market", outcome: "No" });
+    assert.deepEqual(parseSpec("https://manifold.markets/user/some-question"), { provider: "manifold", id: "some-question" });
+    assert.deepEqual(parseSpec("kxnewpope-70"), { provider: "kalshi", id: "KXNEWPOPE-70" });
+  });
+  it("explains a site link it can't use, and gives the usage for anything else", () => {
+    assert.match(parseSpec("https://kalshi.com/markets/kxnewpope") as string, /For Kalshi, paste an event's page link/);
+    assert.match(parseSpec("https://manifold.markets/user") as string, /For Manifold/);
+    assert.match(parseSpec("https://example.com/x") as string, /First line must be .*page link, got: https:\/\/example.com\/x/);
+  });
 });
 
 describe("specKey and headline", () => {
   it("keys include the outcome, case-insensitively", () => {
     assert.equal(specKey({ provider: "polymarket", id: "s", outcome: "No" }), "polymarket:s#no");
     assert.equal(specKey({ provider: "kalshi", id: "K" }), "kalshi:K");
+    assert.equal(specKey({ provider: "kalshi", id: "K", kind: "event" }), "kalshi:K@event");
   });
   const q = (o: Partial<Quote>): Quote => ({ status: "live", transport: "poll", history: [], updates: 0, ...o });
   it("uses the mid when the spread is tight", () => assert.equal(headline(q({ bid: 0.4, ask: 0.5, last: 0.9 })), 0.45));
   it("still uses the mid at exactly 10 points", () => assert.equal(headline(q({ bid: 0, ask: 0.1, last: 0.9 })), 0.05));
   it("uses the last trade when the spread is wide", () => assert.equal(headline(q({ bid: 0.1, ask: 0.9, last: 0.3 })), 0.3));
-  it("falls back to bid, then ask", () => {
-    assert.equal(headline(q({ bid: 0.1, ask: 0.9 })), 0.1);
-    assert.equal(headline(q({ ask: 0.7 })), 0.7);
+  it("falls back to the mid of a wide spread when nothing has traded", () => assert.equal(headline(q({ bid: 0.1, ask: 0.9 })), 0.5));
+  it("treats a last trade of 0 as no trade (Kalshi's \"0.0000\")", () => {
+    assert.equal(headline(q({ bid: 0.02, ask: 0.22, last: 0 })), 0.12);
+    assert.equal(headline(q({ bid: 0.4, ask: 0.5, last: 0 })), 0.45); // a tight mid doesn't care
+  });
+  it("a one-sided book, or an ask of 0, isn't a price", () => {
+    assert.equal(headline(q({ ask: 0.7 })), undefined);
+    assert.equal(headline(q({ bid: 0.1 })), undefined);
+    assert.equal(headline(q({ bid: 0, ask: 0 })), undefined);
+    assert.equal(headline(q({ bid: 0, ask: 0, last: 0.2 })), 0.2);
     assert.equal(headline(q({})), undefined);
   });
+  it("has no headline for an event card", () =>
+    assert.equal(headline(q({ bid: 0.4, ask: 0.5, event: { exclusive: true, answers: [], ordered: false } })), undefined));
 });
 
 describe("inline forecasts (parseInline)", () => {

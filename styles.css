@@ -33,6 +33,20 @@
 .mkt-error { color: var(--text-error); font-size: var(--font-ui-smaller); margin-top: var(--size-4-1); }
 .mkt-error.is-hidden { display: none; }
 .mkt-invalid { color: var(--text-error); }
+.mkt-event .mkt-detail { margin-top: var(--size-4-1); font-size: var(--font-ui-small); }
+.mkt-answers { display: flex; flex-direction: column; gap: 2px; margin: var(--size-4-2) 0 var(--size-4-1); }
+.mkt-answer { display: grid; grid-template-columns: minmax(0, 1fr) minmax(40px, 30%) 3.2em 3.6em; align-items: center; gap: var(--size-4-2); font-variant-numeric: tabular-nums; }
+.mkt-answer-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mkt-answer-bar { height: 6px; border-radius: 3px; background: var(--background-modifier-border); overflow: hidden; }
+.mkt-answer-fill { display: block; height: 100%; border-radius: 3px; background: var(--interactive-accent); }
+.mkt-answer-p { text-align: right; font-weight: var(--font-semibold); }
+.mkt-answer-move { font-size: var(--font-ui-smaller); color: var(--text-muted); white-space: nowrap; }
+.mkt-answer-move.is-up::first-letter { color: var(--color-green); }
+.mkt-answer-move.is-down::first-letter { color: var(--color-red); }
+.mkt-answer.is-stale .mkt-answer-p, .mkt-answer.is-stale .mkt-answer-name { color: var(--text-muted); }
+.mkt-answer.is-stale .mkt-answer-fill { opacity: 0.5; }
+.mkt-answer.is-closed { font-style: italic; }
+.mkt-more-btn { margin-top: var(--size-4-1); font-size: var(--font-ui-smaller); }
 
 /* ---------- Forecast journal ---------- */
 .fj-modal .fj-wide { width: 22em; max-width: 100%; }

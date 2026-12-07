@@ -6,6 +6,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { checkMarket, checkResolution, lookup, lookupEvent } from "../src/journal/markets";
 import { eventProblem, eventResolution } from "../src/journal/events";
+import { detectKind } from "../src/detect";
+import { gammaEventQuote, kalshiEventQuote, shownAnswers } from "../src/event-quote";
 import { fetchDescription, fetchQuestion, marketBefore } from "../src/journal/practice";
 
 const KB = "https://api.elections.kalshi.com/trade-api/v2";
@@ -163,5 +165,52 @@ describe("live market APIs", { timeout: 120_000 }, () => {
     eq("description is text", typeof (await fetchDescription(q.id)), "string");
     const again = await fetchQuestion(new Set([q.id]));
     eq("a seen question doesn't come back", again.id !== q.id, true);
+  });
+  it("event cards: detection, answers, order, and the live stream", async () => {
+    console.log("— live: event cards");
+    // Detection: a market stays a market, an event with several answers becomes an event.
+    const kev = (await fetch(`${KB}/events?status=open&limit=200&with_nested_markets=true`).then((r) => r.json())).events
+      .find((e: any) => (e.markets?.length ?? 0) >= 3);
+    eq("Kalshi market stays", await detectKind({ provider: "kalshi", id: kev.markets[0].ticker }, KB), { provider: "kalshi", id: kev.markets[0].ticker });
+    eq("Kalshi event detected", await detectKind({ provider: "kalshi", id: kev.event_ticker }, KB), { provider: "kalshi", id: kev.event_ticker, kind: "event" });
+    eq("unknown left as given", await detectKind({ provider: "kalshi", id: "KXNOPE-NOPE" }, KB), { provider: "kalshi", id: "KXNOPE-NOPE" });
+    const k = kalshiEventQuote(await fetch(`${KB}/events/${kev.event_ticker}?with_nested_markets=false`).then((r) => r.json()))!;
+    console.log("  ", kev.event_ticker, k.event.answers.length, "answers, ordered:", k.event.ordered, "exclusive:", k.event.exclusive);
+    eq("Kalshi answers read", k.event.answers.length, kev.markets.length);
+    eq("Kalshi open answers all live", k.event.answers.every((a) => a.live), true);
+    if (kev.markets.every((m: any) => m.strike_type === "custom")) eq("a list of names isn't ordered", k.event.ordered, false);
+    // A range event reads in its own order.
+    const ranged = (await fetch(`${KB}/events?status=open&limit=200&with_nested_markets=true`).then((r) => r.json())).events
+      .find((e: any) => e.markets?.some((m: any) => m.strike_type === "between"));
+    if (ranged) {
+      const r = kalshiEventQuote(await fetch(`${KB}/events/${ranged.event_ticker}?with_nested_markets=false`).then((x) => x.json()))!;
+      console.log("  ", ranged.event_ticker, "ranges:", r.event.answers.slice(0, 3).map((a) => a.name).join(" | "));
+      eq("ranges ordered", r.event.ordered, true);
+    } else console.log("   (no open range event; skipped)");
+    // Polymarket: an event with placeholders; tokens for every open answer.
+    const pev = (await fetch("https://gamma-api.polymarket.com/events?closed=false&active=true&limit=50&order=volume24hr&ascending=false").then((r) => r.json()) as any[])
+      .find((e) => e.negRisk && (e.markets?.length ?? 0) >= 5);
+    eq("Polymarket event detected", (await detectKind({ provider: "polymarket", id: pev.slug }, KB)).kind, "event");
+    eq("Polymarket market stays", await detectKind({ provider: "polymarket", id: pev.markets[0].slug }, KB), { provider: "polymarket", id: pev.markets[0].slug });
+    const g = gammaEventQuote(await fetch(`https://gamma-api.polymarket.com/events/slug/${pev.slug}`).then((r) => r.json()))!;
+    const open = shownAnswers(g.event).filter((a) => a.state === "open");
+    console.log("  ", pev.slug, g.event.answers.length, "answers,", open.length, "open");
+    eq("every open answer has a YES token", open.every((a) => !!a.token), true);
+    // The stream sends a book for each YES token asked for.
+    const tokens = open.slice(0, 5).map((a) => a.token!);
+    const books = await new Promise<Set<string>>((resolve) => {
+      const seen = new Set<string>();
+      const ws = new WebSocket("wss://ws-subscriptions-clob.polymarket.com/ws/market");
+      const done = () => { try { ws.close(); } catch { /* ignore */ } resolve(seen); };
+      const timer = setTimeout(done, 15_000);
+      ws.onopen = () => ws.send(JSON.stringify({ assets_ids: tokens, type: "market" }));
+      ws.onmessage = (ev) => {
+        let p: any; try { p = JSON.parse(String(ev.data)); } catch { return; }
+        for (const e of Array.isArray(p) ? p : [p]) if (e?.event_type === "book" && tokens.includes(e.asset_id)) seen.add(e.asset_id);
+        if (seen.size === tokens.length) { clearTimeout(timer); done(); }
+      };
+    });
+    console.log("   stream: books for", books.size, "of", tokens.length, "tokens");
+    eq("a book for every token", books.size, tokens.length);
   });
 });

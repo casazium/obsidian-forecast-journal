@@ -163,7 +163,7 @@ describe("KalshiFeed", () => {
     const f = new KalshiFeed("KXNOPE", opts());
     f.start();
     await flush();
-    assert.deepEqual([f.quote.status, f.quote.error, f.running], ["error", "Kalshi market KXNOPE not found", false]);
+    assert.deepEqual([f.quote.status, f.quote.error, f.running], ["error", "Kalshi market or event KXNOPE not found", false]);
     mock.timers.tick(10 * 60_000);
     f.start();
     await flush();
@@ -669,7 +669,7 @@ describe("Polymarket stream", () => {
   });
 
   const failures: [string, Record<string, unknown> | number, string | undefined, RegExp][] = [
-    ["an unknown market", 404, undefined, /Polymarket market ".*" not found/],
+    ["an unknown market", 404, undefined, /Polymarket market or event ".*" not found/],
     ["a server error", 502, undefined, /Polymarket lookup HTTP 502/],
     ["a response without a slug", { slug: undefined }, undefined, /not found/],
     ["an unknown outcome", {}, "Maybe", /Outcome "Maybe" not in \[Yes, No\]/],

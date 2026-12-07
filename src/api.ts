@@ -16,6 +16,10 @@ export interface KalshiMarket {
   result?: string;
   expected_expiration_time?: string;
   close_time?: string;
+  /** Range/threshold markets ("1.1% to 1.5%"): less | between | greater | …, with their bounds. */
+  strike_type?: string;
+  floor_strike?: number;
+  cap_strike?: number;
 }
 export interface KalshiMarketResponse {
   market?: KalshiMarket;
@@ -48,6 +52,8 @@ export interface GammaMarket {
    * no trading. Settled markets can also be inactive, but they're closed.
    */
   active?: boolean;
+  /** The answer's position in its event, as Polymarket lists it. */
+  groupItemThreshold?: string | number;
 }
 export interface GammaEvent {
   slug?: string;

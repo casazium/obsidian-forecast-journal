@@ -9,13 +9,21 @@ const PING_MS = 10_000;
 const num = toNum;
 const parseArr = parseList;
 
+/** Anything that receives a token's stream: a market card's feed, or an event card's feed (many tokens). */
+export interface TokenSink {
+  streamUpdate(p: { bid?: number; ask?: number; last?: number }, token: string): void;
+  socketDown(msg: string): void;
+}
+
 /**
  * One WebSocket shared by every Polymarket embed. The public "market" channel needs no auth.
  * When the set of tokens changes we reconnect with the new subscription (simple and safe for a spike).
+ * A token can have several sinks (a market card and an event card showing the same answer); it stays
+ * subscribed until the last one leaves.
  */
 export class PolymarketSocket {
   private ws: WebSocket | null = null;
-  private feeds = new Map<string, PolymarketFeed>(); // token id -> feed
+  private feeds = new Map<string, Set<TokenSink>>(); // token id -> sinks
   private pingTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private resubTimer: number | null = null;
@@ -24,12 +32,21 @@ export class PolymarketSocket {
   messages = 0;
   onState?: () => void;
 
-  register(token: string, feed: PolymarketFeed) {
-    this.feeds.set(token, feed);
+  register(token: string, sink: TokenSink) {
+    const sinks = this.feeds.get(token);
+    if (sinks) { sinks.add(sink); return; } // already subscribed: no reconnect
+    this.feeds.set(token, new Set([sink]));
     this.queueResubscribe();
   }
-  unregister(token: string) {
-    if (this.feeds.delete(token)) this.queueResubscribe();
+  unregister(token: string, sink: TokenSink) {
+    const sinks = this.feeds.get(token);
+    if (!sinks?.delete(sink) || sinks.size) return;
+    this.feeds.delete(token);
+    this.queueResubscribe();
+  }
+  /** Tokens subscribed (diagnostics). */
+  get tokens() {
+    return this.feeds.size;
   }
 
   private queueResubscribe() {
@@ -73,7 +90,9 @@ export class PolymarketSocket {
       this.cleanupTimers();
       this.ws = null;
       this.setState("closed");
-      for (const f of this.feeds.values()) f.socketDown("Stream disconnected, reconnecting…");
+      const sinks = new Set<TokenSink>();
+      for (const set of this.feeds.values()) for (const f of set) sinks.add(f);
+      for (const f of sinks) f.socketDown("Stream disconnected, reconnecting…");
       if (this.feeds.size) {
         this.failures++;
         const delay = Math.min(1000 * 2 ** this.failures, 60_000);
@@ -83,32 +102,33 @@ export class PolymarketSocket {
     ws.onerror = () => { /* onclose follows */ };
   }
 
+  private send(token: string | undefined, p: { bid?: number; ask?: number; last?: number }) {
+    const sinks = this.feeds.get(token ?? "");
+    if (sinks) for (const f of sinks) f.streamUpdate(p, token!);
+  }
+
   private dispatch(e: WsEvent) {
     switch (e.event_type) {
       case "book": {
-        const f = this.feeds.get(e.asset_id ?? "");
-        if (!f) return;
+        if (!this.feeds.has(e.asset_id ?? "")) return;
         const bids = e.bids?.map((l) => Number(l.price)) ?? [];
         const asks = e.asks?.map((l) => Number(l.price)) ?? [];
-        f.streamUpdate({
+        this.send(e.asset_id, {
           bid: bids.length ? Math.max(...bids) : undefined,
           ask: asks.length ? Math.min(...asks) : undefined,
         });
         return;
       }
       case "price_change": {
-        for (const c of e.price_changes ?? []) {
-          const f = this.feeds.get(c.asset_id ?? "");
-          if (f) f.streamUpdate({ bid: num(c.best_bid), ask: num(c.best_ask) });
-        }
+        for (const c of e.price_changes ?? []) this.send(c.asset_id, { bid: num(c.best_bid), ask: num(c.best_ask) });
         return;
       }
       case "last_trade_price": {
-        this.feeds.get(e.asset_id ?? "")?.streamUpdate({ last: num(e.price) });
+        this.send(e.asset_id, { last: num(e.price) });
         return;
       }
       case "best_bid_ask": {
-        this.feeds.get(e.asset_id ?? "")?.streamUpdate({ bid: num(e.best_bid), ask: num(e.best_ask) });
+        this.send(e.asset_id, { bid: num(e.best_bid), ask: num(e.best_ask) });
         return;
       }
     }
@@ -143,10 +163,10 @@ const resolveCache = new Map<string, Promise<Resolved>>();
 async function resolveMarket(slug: string, outcome?: string): Promise<Resolved> {
   // `/markets?slug=` hides closed markets; the path form returns open and closed ones.
   const res = await requestUrl({ url: `${GAMMA}/markets/slug/${encodeURIComponent(slug)}`, throw: false });
-  if (res.status === 404) throw new Error(`Polymarket market "${slug}" not found`);
+  if (res.status === 404) throw new Error(`Polymarket market or event "${slug}" not found`);
   if (res.status >= 400) throw new Error(`Polymarket lookup HTTP ${res.status}`);
   const m = res.json as GammaMarket | null;
-  if (!m?.slug) throw new Error(`Polymarket market "${slug}" not found`);
+  if (!m?.slug) throw new Error(`Polymarket market or event "${slug}" not found`);
   const outcomes = parseArr(m.outcomes);
   const tokens = parseArr(m.clobTokenIds);
   let idx = 0;
@@ -170,7 +190,7 @@ async function resolveMarket(slug: string, outcome?: string): Promise<Resolved> 
   };
 }
 
-export class PolymarketFeed extends Feed {
+export class PolymarketFeed extends Feed implements TokenSink {
   private token: string | null = null;
 
   constructor(private slug: string, private outcome: string | undefined, private socket: PolymarketSocket) {
@@ -215,7 +235,7 @@ export class PolymarketFeed extends Feed {
 
   stop() {
     this.running = false;
-    if (this.token) this.socket.unregister(this.token);
+    if (this.token) this.socket.unregister(this.token, this);
     if (this.quote.status !== "error") this.update({ status: "paused" }, false);
   }
 }

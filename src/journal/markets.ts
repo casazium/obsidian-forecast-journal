@@ -1,6 +1,6 @@
 import { requestUrl } from "obsidian";
 import { ClobMidpoint, GammaEvent, GammaMarket, KalshiEventResponse, KalshiMarket, KalshiMarketResponse, MANIFOLD, ManifoldMarket, parseList, toNum } from "../api";
-import { MarketSpec, PREFIXED_SPEC, PROVIDER_NAME, makeSpec } from "../types";
+import { MarketSpec, PROVIDER_NAME, priceOf } from "../types";
 import { fmtPct } from "./schema";
 import { AnswerState, EventAnswer, EventResolution, MarketEvent, eventResolution, marketProbs } from "./events";
 
@@ -57,43 +57,8 @@ async function getJson<T>(url: string): Promise<T> {
   return res.json as T;
 }
 
-/**
- * Accepts `kalshi:TICKER`, `polymarket:slug`, `manifold:slug`, a bare Kalshi ticker, or a kalshi.com,
- * polymarket.com or manifold.markets URL. Returns a spec, or an error message.
- */
-export function parseMarketInput(input: string): MarketSpec | string {
-  const s = input.trim();
-  if (!s) return "Enter a market";
-  const pref = PREFIXED_SPEC.exec(s);
-  if (pref) return makeSpec(pref[1], pref[2]);
-  if (/manifold\.markets/i.test(s)) {
-    // https://manifold.markets/<user>/<slug>, optionally under /embed/, with any query or #fragment.
-    const parts = s.replace(/[?#].*$/, "").replace(/^.*?manifold\.markets\/?/i, "").split("/").filter(Boolean);
-    if (parts[0]?.toLowerCase() === "embed") parts.shift();
-    if (parts.length === 2) return { provider: "manifold", id: parts[1] };
-    return "For Manifold, paste a question's link (manifold.markets/<user>/<question>) or manifold:<slug>";
-  }
-  const pm = /polymarket\.com\/(?:[a-z-]+\/)?(event|market)\/([^/?#]+)(?:\/([^/?#]+))?/i.exec(s);
-  if (pm) return { provider: "polymarket", id: pm[3] ?? pm[2] }; // event URL with one market also works (see gammaMarket)
-  if (/kalshi\.com/i.test(s)) {
-    // kalshi.com/markets/<series>/<title>/<event or market ticker>, or kalshi.com/events/<ticker>. The
-    // ticker is last; an event with one market is looked up as that market (see kalshiLookup).
-    const parts = s.replace(/[?#].*$/, "").replace(/^.*?kalshi\.com\/?/i, "").split("/").filter(Boolean);
-    const last = parts[parts.length - 1];
-    // A series page (markets/<series>/<title>) has no ticker of its own: it lists events. Event and
-    // market tickers start with their series ticker, which tells the two apart.
-    const ticker = /^[A-Z0-9][A-Z0-9._-]*$/i.test(last ?? "");
-    const kind = (parts[0] ?? "").toLowerCase();
-    const ok = kind === "events" ? parts.length >= 2
-      : kind === "markets" && parts.length >= 3 && last.toLowerCase().startsWith(parts[1].toLowerCase());
-    if (ticker && ok) {
-      return { provider: "kalshi", id: last.toUpperCase() };
-    }
-    return "For Kalshi, paste an event's page link (kalshi.com/markets/<series>/<title>/<event>) or kalshi:<TICKER> (e.g. kalshi:KXWC-30-ESP)";
-  }
-  if (/^KX[A-Z0-9.-]+$/i.test(s)) return { provider: "kalshi", id: s.toUpperCase() };
-  return "Use kalshi:<TICKER>, polymarket:<slug>, manifold:<slug>, or a kalshi.com, polymarket.com or manifold.markets link";
-}
+// The parser is pure and also used by ```market``` blocks, so it lives in types.ts.
+export { parseMarketInput } from "../types";
 
 export function specToString(s: MarketSpec): string {
   return `${s.provider}:${s.id}`;
@@ -132,11 +97,7 @@ async function kalshiLookup(base: string, ticker: string): Promise<KalshiMarket>
   throw new Error(`That's a Kalshi event with ${ms.length} markets. Choose Multiple choice to forecast the whole event, or use one market's ticker, e.g. ${sample}`);
 }
 
-function kalshiP(m: KalshiMarket): number | undefined {
-  const b = num(m.yes_bid_dollars), a = num(m.yes_ask_dollars), l = num(m.last_price_dollars);
-  if (b !== undefined && a !== undefined && a > 0 && a - b <= 0.1) return (a + b) / 2;
-  return l && l > 0 ? l : b !== undefined && a !== undefined && a > 0 ? (a + b) / 2 : undefined;
-}
+const kalshiP = (m: KalshiMarket) => priceOf(num(m.yes_bid_dollars), num(m.yes_ask_dollars), num(m.last_price_dollars));
 
 // ---------- Polymarket ----------
 
@@ -234,13 +195,9 @@ async function kalshiEvent(base: string, ticker: string): Promise<MarketEvent> {
   };
 }
 
-/** Price of a market's YES in an event: tight mid, else last trade, else the listed price. */
+/** Price of a market's YES in an event (see priceOf), else Polymarket's listed price. */
 function gammaYesPrice(m: GammaMarket): number | undefined {
-  const b = num(m.bestBid), a = num(m.bestAsk);
-  if (b !== undefined && a !== undefined && a > 0 && a - b <= 0.1) return (a + b) / 2;
-  const l = num(m.lastTradePrice);
-  if (l !== undefined && l > 0) return l;
-  return num(arr(m.outcomePrices)[0]);
+  return priceOf(num(m.bestBid), num(m.bestAsk), num(m.lastTradePrice)) ?? num(arr(m.outcomePrices)[0]);
 }
 
 function gammaState(m: GammaMarket): AnswerState {

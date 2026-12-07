@@ -20,7 +20,7 @@ export class KalshiFeed extends PollFeed {
   protected async poll(): Promise<Partial<Quote>> {
     const url = `${this.opts.baseUrl().replace(/\/$/, "")}/markets/${encodeURIComponent(this.ticker)}`;
     const res = await requestUrl({ url, throw: false });
-    if (res.status === 404) throw new FatalFeedError(`Kalshi market ${this.ticker} not found`);
+    if (res.status === 404) throw new FatalFeedError(`Kalshi market or event ${this.ticker} not found`);
     if (res.status === 429) throw new Error("Kalshi rate limit (429), backing off");
     if (res.status >= 400) throw new Error(`Kalshi HTTP ${res.status}`);
     const m = (res.json as KalshiMarketResponse | null)?.market;

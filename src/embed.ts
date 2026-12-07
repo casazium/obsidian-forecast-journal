@@ -1,5 +1,6 @@
 import { MarkdownRenderChild } from "obsidian";
 import { MarketHub, Subscription } from "./hub";
+import { EventQuote, answerPrice, eventSummary, moveOf, settledSummary, shownAnswers } from "./event-quote";
 import { MarketSpec, PROVIDER_NAME, Quote, headline } from "./types";
 
 const pct = (v?: number, digits = 1) => (v === undefined ? "—" : `${(v * 100).toFixed(digits)}%`);
@@ -21,11 +22,29 @@ const STATUS_LABEL: Record<Quote["status"], string> = {
   paused: "paused (off screen)",
 };
 
+/** Answers an event card lists before "Show all": more for ranges, whose likely ones can sit mid-list. */
+const EVENT_ROWS = 8;
+const ORDERED_ROWS = 16;
+
 export class MarketEmbed extends MarkdownRenderChild {
   private sub: Subscription | null = null;
   private observer: IntersectionObserver | null = null;
   private last: Quote | null = null;
   private clock: number | null = null;
+  /** On screen now (the feed runs only then). */
+  private visible = false;
+  /** The block's spec has been looked up (or is being), so the card is built or about to be. */
+  private looking = false;
+  private unloaded = false;
+  private resolved: MarketSpec | null = null;
+  private showAll = false;
+
+  private root!: HTMLElement;
+  private answersEl!: HTMLElement;
+  private emptyEl!: HTMLElement;
+  private moreBtn!: HTMLButtonElement;
+  /** One element set per row shown, reused on every update (rebuilding would eat clicks and hovers). */
+  private rowEls: { row: HTMLElement; name: HTMLElement; fill: HTMLElement; p: HTMLElement; move: HTMLElement }[] = [];
 
   private titleEl!: HTMLElement;
   private probEl!: HTMLElement;
@@ -40,32 +59,82 @@ export class MarketEmbed extends MarkdownRenderChild {
   }
 
   onload() {
-    const root = this.containerEl.createDiv({ cls: "mkt-embed" });
-    const head = root.createDiv({ cls: "mkt-head" });
-    head.createSpan({ cls: "mkt-provider", text: PROVIDER_NAME[this.spec.provider] });
-    this.titleEl = head.createDiv({ cls: "mkt-title", text: this.spec.id });
-    const body = root.createDiv({ cls: "mkt-body" });
-    this.probEl = body.createDiv({ cls: "mkt-prob", text: "…" });
-    this.sparkEl = body.createDiv({ cls: "mkt-spark" });
-    this.detailEl = root.createDiv({ cls: "mkt-detail" });
-    const foot = root.createDiv({ cls: "mkt-foot" });
-    this.dotEl = foot.createSpan({ cls: "mkt-dot" });
-    this.statusEl = foot.createSpan({ cls: "mkt-status" });
-    this.errEl = root.createDiv({ cls: "mkt-error" });
+    this.root = this.containerEl.createDiv({ cls: "mkt-embed" });
+    this.root.createDiv({ cls: "mkt-detail", text: `${PROVIDER_NAME[this.spec.provider]}: ${this.spec.id}` });
 
-    this.sub = this.hub.subscribe(this.spec, (q) => { this.last = q; this.render(); });
-
-    // Only run the feed while this embed is actually on screen.
+    // Look the block up, and run its feed, only while it's on screen.
     this.observer = new IntersectionObserver((entries) => {
-      for (const en of entries) this.sub?.setVisible(en.isIntersecting);
+      for (const en of entries) {
+        this.visible = en.isIntersecting;
+        this.sub?.setVisible(this.visible);
+        if (this.visible && !this.looking) this.lookUp();
+      }
     });
-    this.observer.observe(root);
+    this.observer.observe(this.root);
 
     // Refresh the "updated Xs ago" label.
     this.clock = window.setInterval(() => this.renderFooter(), 1000);
   }
 
+  /** Is the block a market or an event? Then build that card. A failed lookup is tried again when it next shows. */
+  private lookUp() {
+    this.looking = true;
+    this.hub.resolve(this.spec).then((spec) => {
+      if (this.unloaded) return;
+      this.resolved = spec;
+      if (spec.kind === "event") this.buildEvent(spec); else this.buildMarket(spec);
+      this.sub = this.hub.subscribe(spec, (q) => { this.last = q; this.render(); });
+      this.sub.setVisible(this.visible);
+    }, (e: Error) => {
+      if (this.unloaded) return;
+      this.looking = false;
+      this.root.empty();
+      this.root.createDiv({ cls: "mkt-error", text: `${e.message}. Trying again when this is next on screen.` });
+    });
+  }
+
+  private buildFrame(spec: MarketSpec) {
+    this.root.empty();
+    const head = this.root.createDiv({ cls: "mkt-head" });
+    head.createSpan({ cls: "mkt-provider", text: PROVIDER_NAME[spec.provider] });
+    this.titleEl = head.createDiv({ cls: "mkt-title", text: spec.id });
+    return head;
+  }
+
+  private buildFooter() {
+    const foot = this.root.createDiv({ cls: "mkt-foot" });
+    this.dotEl = foot.createSpan({ cls: "mkt-dot" });
+    this.statusEl = foot.createSpan({ cls: "mkt-status" });
+    this.errEl = this.root.createDiv({ cls: "mkt-error" });
+  }
+
+  private buildEvent(spec: MarketSpec) {
+    this.root.addClass("mkt-event");
+    this.buildFrame(spec);
+    this.detailEl = this.root.createDiv({ cls: "mkt-detail" });
+    this.answersEl = this.root.createDiv({ cls: "mkt-answers" });
+    this.emptyEl = this.root.createDiv({ cls: "mkt-detail", text: "No answers listed" });
+    this.emptyEl.hide();
+    this.moreBtn = this.root.createDiv({ cls: "mkt-more" }).createEl("button", { cls: "mkt-more-btn" });
+    this.moreBtn.hide();
+    this.moreBtn.addEventListener("click", () => {
+      this.showAll = !this.showAll;
+      if (this.last?.event) this.renderEvent(this.last.event);
+    });
+    this.buildFooter();
+  }
+
+  private buildMarket(spec: MarketSpec) {
+    this.buildFrame(spec);
+    const body = this.root.createDiv({ cls: "mkt-body" });
+    this.probEl = body.createDiv({ cls: "mkt-prob", text: "…" });
+    this.sparkEl = body.createDiv({ cls: "mkt-spark" });
+    this.detailEl = this.root.createDiv({ cls: "mkt-detail" });
+    this.buildFooter();
+  }
+
   onunload() {
+    this.unloaded = true;
     this.observer?.disconnect();
     this.sub?.unsubscribe();
     if (this.clock !== null) window.clearInterval(this.clock);
@@ -79,9 +148,11 @@ export class MarketEmbed extends MarkdownRenderChild {
       if (q.url) this.titleEl.createEl("a", { text: q.title, href: q.url, cls: "external-link" });
       else this.titleEl.setText(q.title);
     }
+    if (q.event) { this.renderEvent(q.event); this.renderFooter(); return; }
+    if (!this.probEl) return;
     const h = headline(q);
     this.probEl.setText(h === undefined ? "—" : pct(h, h < 0.1 || h > 0.9 ? 1 : 0));
-    if (this.spec.provider === "manifold") {
+    if (this.resolved?.provider === "manifold") {
       // An automated market maker: one probability, no order book to show.
       this.probEl.setAttr("title", "Manifold's current probability");
       this.detailEl.setText("Play-money market · no bid/ask");
@@ -94,12 +165,53 @@ export class MarketEmbed extends MarkdownRenderChild {
     this.renderFooter();
   }
 
+  /** The event's answers, most likely first (or in the event's own order), with moves since the card opened. */
+  private renderEvent(e: EventQuote) {
+    const done = settledSummary(e);
+    this.detailEl.setText(done ?? eventSummary(e));
+    const rows = shownAnswers(e);
+    this.emptyEl.toggle(!rows.length && !done);
+    const limit = e.ordered ? ORDERED_ROWS : EVENT_ROWS;
+    const shown = this.showAll ? rows : rows.slice(0, limit);
+    while (this.rowEls.length < shown.length) {
+      const row = this.answersEl.createDiv({ cls: "mkt-answer" });
+      const name = row.createSpan({ cls: "mkt-answer-name" });
+      const fill = row.createSpan({ cls: "mkt-answer-bar" }).createSpan({ cls: "mkt-answer-fill" });
+      const p = row.createSpan({ cls: "mkt-answer-p" });
+      const move = row.createSpan({ cls: "mkt-answer-move" });
+      this.rowEls.push({ row, name, fill, p, move });
+    }
+    while (this.rowEls.length > shown.length) this.rowEls.pop()!.row.remove();
+    shown.forEach((a, i) => {
+      const el = this.rowEls[i];
+      const p = answerPrice(a);
+      el.row.toggleClass("is-stale", !a.live);
+      el.row.toggleClass("is-closed", a.state === "closed");
+      const why = a.state === "closed" ? "Trading has closed; waiting for the result" : !a.live ? "Not streamed: updated from Polymarket every 5 minutes" : "";
+      if (why) el.row.setAttr("title", why); else el.row.removeAttribute("title");
+      el.name.setText(a.name);
+      el.fill.setCssStyles({ width: `${Math.round((p ?? 0) * 100)}%` });
+      el.p.setText(p === undefined ? "—" : pct(p, p < 0.1 || p > 0.9 ? 1 : 0));
+      const m = moveOf(a);
+      const show = m !== undefined && Math.abs(m) >= 0.5;
+      el.move.setText(show ? `${m > 0 ? "▲" : "▼"} ${Math.abs(m).toFixed(1)}` : "");
+      el.move.toggleClass("is-up", show && m > 0);
+      el.move.toggleClass("is-down", show && m < 0);
+      if (show) el.move.setAttr("title", `${m > 0 ? "Up" : "Down"} ${Math.abs(m).toFixed(1)} points since this card started`);
+      else el.move.removeAttribute("title");
+    });
+    this.moreBtn.toggle(rows.length > limit);
+    this.moreBtn.setText(this.showAll ? "Show fewer" : `Show all ${rows.length} answers`);
+  }
+
   private renderFooter() {
     const q = this.last;
-    if (!q) return;
+    if (!q || !this.dotEl) return;
     this.dotEl.className = `mkt-dot mkt-${q.status}`;
     const via = q.transport === "stream" ? "WebSocket stream" : "REST poll";
-    this.statusEl.setText(`${STATUS_LABEL[q.status]} · ${via} · updated ${ago(q.updatedAt)} · ${q.updates} updates`);
+    const slow = q.event?.answers.filter((a) => a.state === "open" && !a.live).length ?? 0;
+    const note = q.event ? (slow ? ` · ${slow} answer${slow === 1 ? "" : "s"} every 5 min` : "") : ` · ${q.updates} updates`;
+    this.statusEl.setText(`${STATUS_LABEL[q.status]} · ${via} · updated ${ago(q.updatedAt)}${note}`);
     this.errEl.setText(q.error ?? "");
     this.errEl.toggleClass("is-hidden", !q.error);
   }

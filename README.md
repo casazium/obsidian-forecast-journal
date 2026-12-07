@@ -56,7 +56,7 @@ Requires Obsidian 1.8.7 or later. Desktop and mobile.
   On resolution the note gets a `## Review` section with both Brier scores.
 - **Open forecast dashboard** (or the target ribbon icon): you-vs-market edge, your Brier, calibration chart
   (+ table), per-topic and time-to-resolution breakdowns, open forecasts with live market price, resolved list.
-  Any note can embed it with a ```` ```forecasts ```` block. Live prices: ```` ```market ```` blocks.
+  Any note can embed it with a ```` ```forecasts ```` block. Live prices: ```` ```market ```` blocks (below).
 
 ### Multiple-choice questions
 
@@ -81,8 +81,8 @@ them"). In blind mode the checklist is alphabetical, nothing is ticked and price
   chart draws the market as a dashed line per option; the dashboard's open list shows the market for your
   most likely option.
 - Refused: events where more than one answer can win, events with fewer than two answers trading, and
-  Manifold. Live prices in inline chips and ```` ```market ```` blocks still cover single markets only, and
-  an existing forecast can't be linked to an event afterwards.
+  Manifold. An existing forecast can't be linked to an event afterwards. To watch the whole event live,
+  put it in a ```` ```market ```` block.
 
 In the note, `options` lists the answers and `forecast` one probability per option in the same order;
 `result` is the winning option's name:
@@ -112,6 +112,30 @@ Scoring: Brier is `½ · Σ (p − outcome)²` over the options, which is the sa
 scores `½(1 − 1/n)`. The log score is `−ln(probability you gave the winner)`. In the calibration chart and
 the Brier breakdown each option counts as its own yes/no forecast (you said 30% for Bob; did Bob win?).
 The chart draws one line per option.
+
+### Live prices (```` ```market ```` blocks)
+
+A ```` ```market ```` block shows a live price card. Its first line is a market or an event, written as in
+New forecast: `kalshi:TICKER`, `polymarket:slug`, `manifold:slug`, a bare Kalshi ticker, or a kalshi.com,
+polymarket.com or manifold.markets link. For Polymarket, an `outcome: No` line tracks the other side.
+````
+```market
+https://polymarket.com/event/next-french-presidential-election
+```
+````
+- **A market** shows its price, bid / ask / last, and a sparkline of this session's moves.
+- **An event** with several markets (Kalshi event, Polymarket event) shows its answers, most likely first,
+  each with a bar, its price and ▲/▼ for how far it has moved since the card started. Ranges ("1.1% to
+  1.5%", "20–39 tweets") keep their own order. The top 8 show (16 for ranges), with *Show all*. A line under
+  the title says what the listed answers add up to (over 100% is the market's margin), or that several can
+  win. Answers stop being listed once they settle; when all have, the card says who won.
+- The price shown is the mid of bid and ask when the spread is 10 points or less, else the last trade, else
+  the mid of a wide spread (a market that never traded doesn't read 0%). Journal entries use the same rule.
+- Kalshi events are polled with one request for all answers, on the Kalshi poll setting. Polymarket answers
+  stream live, up to 40 per card; the rest are dimmed and update from Polymarket's copy of the event every
+  5 minutes, which is also when answers that settled drop out (allow up to 10 minutes: Polymarket caches it).
+- An event with a single market shows as that market. A block is looked up once it's first on screen, and
+  only then; cards of the same market or answer share one feed.
 
 ### Forecast chart
 Each forecast note shows a chart of your probability and the market's over time, drawn from its `history`:
@@ -274,16 +298,19 @@ harder than Brier, and is shown against the market's when both were scored.
 ## Network use (disclosure)
 - **Kalshi**: `GET {base}/markets/{ticker}` (public REST). Live embeds poll every 30s (configurable). A
   kalshi.com page link ends in an event ticker: looking it up also reads `GET {base}/events/{ticker}`, which
-  multiple-choice forecasts linked to an event also use for lookup, updates and resolution.
+  multiple-choice forecasts linked to an event also use for lookup, updates and resolution, and event cards
+  poll for their answers' prices.
 - **Polymarket**: `gamma-api.polymarket.com` (market lookup; resolution via `?slug=…&closed=true`, which is
-  not CDN-cached), `gamma-api.polymarket.com/events/slug/{slug}` (events behind multiple-choice forecasts),
+  not CDN-cached), `gamma-api.polymarket.com/events/slug/{slug}` (events behind multiple-choice forecasts,
+  and event cards, every 5 minutes while on screen),
   `clob.polymarket.com/midpoint` (current price at forecast time), and the public WebSocket
   `wss://ws-subscriptions-clob.polymarket.com/ws/market` for live embeds.
 - **Manifold**: `GET api.manifold.markets/v0/slug/{slug}` (public REST) for lookup, resolution and live
   embeds, which poll on the same interval as Kalshi. Practice mode, only when you use it:
   `search-markets` (popular resolved questions), `bets?contractId=…&beforeTime=…&limit=1` (the price a
   week before close) and `market/{id}` (the description, if you open it).
-- Live prices are fetched only for blocks and chips on screen while the window is visible. Resolution checks
+- Live prices are fetched only for blocks and chips on screen while the window is visible. A block is
+  first looked up (is it a market or an event?) when it's first on screen, once per session. Resolution checks
   run on startup, on the schedule, and on demand, only for open forecasts that link a market; for markets
   still open they record the current price (in the plugin's `data.json`) for the "market moved" reminder.
 - Nothing else leaves your device: no telemetry, no analytics, and none of your notes or forecasts are sent
@@ -304,7 +331,9 @@ harder than Brier, and is shown against the market's when both were scored.
   Bases file), `practice.ts` + `practice-modal.ts` (practice on resolved Manifold questions), `inline-parse.ts` +
   `inline.ts` (inline chips: Reading view post-processor and Live Preview CodeMirror widget), `modals.ts`,
   `resolver.ts`, `dashboard.ts`.
-- `src/`: live market layer: `hub.ts` (one feed per market, paused when off screen), `polymarket.ts`,
+- `src/`: live market layer: `hub.ts` (one feed per market or event, paused when off screen), `detect.ts`
+  (is a block a market or an event?), `event-quote.ts` (event cards: answers, order, moves, totals),
+  `event-feeds.ts` (Kalshi and Polymarket event feeds), `polymarket.ts`,
   `kalshi.ts`, `manifold.ts`, `feed.ts`, `poll-feed.ts` (shared polling and backoff), `embed.ts`; `api.ts` (types for the market API responses).
 
 ## Development
