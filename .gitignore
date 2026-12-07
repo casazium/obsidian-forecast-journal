@@ -2,5 +2,4 @@ node_modules/
 main.js
 *.js.map
 data.json
-tests/.out/
 .DS_Store

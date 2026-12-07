@@ -99,7 +99,9 @@ your next update, the last one until resolution), so swinging to the right answe
 can't erase months of being wrong. The market is scored over exactly the same intervals using the prices
 recorded alongside yours, so "You vs the market" stays a fair head-to-head. Settings can switch to
 **latest forecast only**. Calibration uses your time-weighted average probability (or the latest, in that
-mode) in 10% buckets against how often they happened. The `## Review` section written on resolution shows
+mode) in 10% buckets against how often they happened. Each bucket has an error bar: the 95% Wilson interval
+for its true hit rate, so with a handful of forecasts you can see how much is still noise (a bar that crosses
+the diagonal is consistent with good calibration). Buckets with fewer than 5 forecasts are faded. The `## Review` section written on resolution shows
 both numbers.
 
 ## Network use (disclosure)
@@ -127,9 +129,16 @@ both numbers.
 npm install
 npm run dev        # watch build to main.js
 npm run lint       # eslint with eslint-plugin-obsidianmd (the community review rules)
-npm test           # offline unit tests; LIVE=1 npm test also checks the real market APIs
+npm test           # offline unit tests (Node's test runner; no network)
+npm run test:coverage  # the same, with a coverage report; fails below 98% lines/branches, 100% functions
+npm run test:live  # also checks the real Kalshi and Polymarket APIs
 npm run build      # type-check + production build
 ```
+Tests live in `tests/unit/`, one file per area, run against an in-memory vault (`tests/helpers.ts`), a
+stand-in for the `obsidian` module (`tests/obsidian-shim.ts`) and faked HTTP, timers and WebSocket, so they
+are fast and deterministic. Coverage counts the plugin's logic; the DOM views (dashboard, modals, embeds,
+chips, settings) need a real Obsidian window and are checked by hand.
+
 For a test vault, symlink or copy `main.js`, `manifest.json` and `styles.css` into
 `<vault>/.obsidian/plugins/forecast-journal/`.
 

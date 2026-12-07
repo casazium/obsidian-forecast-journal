@@ -1,0 +1,234 @@
+import { KB, gamma, kalshiMarket, ok, routes } from "../helpers";
+import { afterEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { __requests, __setRequestHandler } from "obsidian";
+import { checkMarket, checkResolution, lookup } from "../../src/journal/markets";
+
+const K = { provider: "kalshi" as const, id: "KXTEST" };
+const P = { provider: "polymarket" as const, id: "test-market" };
+
+afterEach(() => __setRequestHandler(null));
+
+describe("Kalshi lookup", () => {
+  it("reads title, mid price and expected end date", async () => {
+    routes({ "/markets/KXTEST": kalshiMarket({ yes_bid_dollars: "0.40", yes_ask_dollars: "0.44", last_price_dollars: "0.30", expected_expiration_time: "2027-03-01T15:00:00Z", close_time: "2027-04-01T00:00:00Z" }) });
+    const i = await lookup(K, KB);
+    assert.deepEqual([i.spec, i.title, i.endDate], [{ provider: "kalshi", id: "KXTEST" }, "Test market", "2027-03-01"]);
+    assert.ok(Math.abs(i.p! - 0.42) < 1e-9);
+    assert.equal(__requests[0], `${KB}/markets/KXTEST`);
+  });
+
+  it("uses the canonical ticker the API returns", async () => {
+    routes({ "/markets/": kalshiMarket({ ticker: "KXTEST-REAL" }) });
+    assert.equal((await lookup(K, KB)).spec.id, "KXTEST-REAL");
+  });
+
+  it("appends the yes sub-title unless the title already has it", async () => {
+    routes({ "/markets/": kalshiMarket({ title: "World Cup winner", yes_sub_title: "Spain" }) });
+    assert.equal((await lookup(K, KB)).title, "World Cup winner — Spain");
+    routes({ "/markets/": kalshiMarket({ title: "Will Spain win?", yes_sub_title: "Spain" }) });
+    assert.equal((await lookup(K, KB)).title, "Will Spain win?");
+    routes({ "/markets/": ok({ market: {} }) });
+    assert.equal((await lookup(K, KB)).title, "KXTEST");
+  });
+
+  it("falls back to close time for the end date", async () => {
+    routes({ "/markets/": kalshiMarket({ close_time: "2027-04-01T00:00:00Z" }) });
+    assert.equal((await lookup(K, KB)).endDate, "2027-04-01");
+    routes({ "/markets/": kalshiMarket({}) });
+    assert.equal((await lookup(K, KB)).endDate, undefined);
+  });
+
+  describe("price", () => {
+    const priceOf = async (m: Record<string, unknown>) => { routes({ "/markets/": kalshiMarket(m) }); return (await lookup(K, KB)).p; };
+    it("prefers the mid when the spread is 10 points or less", async () =>
+      assert.ok(Math.abs((await priceOf({ yes_bid_dollars: 0.4, yes_ask_dollars: 0.5, last_price_dollars: 0.9 }))! - 0.45) < 1e-9));
+    it("still uses the mid at exactly 10 points", async () =>
+      assert.equal(await priceOf({ yes_bid_dollars: 0, yes_ask_dollars: 0.1, last_price_dollars: 0.9 }), 0.05));
+    it("uses the last trade when the spread is wide", async () =>
+      assert.equal(await priceOf({ yes_bid_dollars: 0.1, yes_ask_dollars: 0.9, last_price_dollars: 0.3 }), 0.3));
+    it("uses a wide mid when there is no last trade", async () => {
+      assert.equal(await priceOf({ yes_bid_dollars: 0.1, yes_ask_dollars: 0.9, last_price_dollars: 0 }), 0.5);
+      assert.equal(await priceOf({ yes_bid_dollars: 0.1, yes_ask_dollars: 0.9 }), 0.5);
+    });
+    it("ignores an empty book (ask 0)", async () => {
+      assert.equal(await priceOf({ yes_bid_dollars: 0, yes_ask_dollars: 0, last_price_dollars: 0.2 }), 0.2);
+      assert.equal(await priceOf({ yes_bid_dollars: 0, yes_ask_dollars: 0 }), undefined);
+    });
+    it("has no price when nothing is quoted", async () => assert.equal(await priceOf({ yes_bid_dollars: "", last_price_dollars: "abc" }), undefined));
+  });
+
+  it("tolerates a trailing slash on the base URL and encodes the ticker", async () => {
+    routes({ "/markets/": kalshiMarket({}) });
+    await lookup({ provider: "kalshi", id: "A B/C" }, KB + "/");
+    assert.equal(__requests[0], `${KB}/markets/A%20B%2FC`);
+  });
+
+  const errors: [string, unknown, RegExp][] = [
+    ["404", { status: 404 }, /Market not found$/],
+    ["429", { status: 429 }, /Rate limited/],
+    ["500", { status: 500 }, /Error: HTTP 500$/],
+    ["no market field", { status: 200, json: { error: "x" } }, /Unexpected Kalshi response/],
+    ["null body", { status: 200, json: null }, /Unexpected Kalshi response/],
+  ];
+  for (const [name, res, msg] of errors) {
+    it(`fails clearly on ${name}`, async () => {
+      __setRequestHandler(() => res as never);
+      await assert.rejects(lookup(K, KB), msg);
+    });
+  }
+});
+
+describe("Polymarket lookup", () => {
+  it("reads the market and the CLOB midpoint for the first outcome", async () => {
+    routes({ "/markets/slug/test-market": ok(gamma()), "midpoint?token_id=tok-yes": ok({ mid: "0.42" }) });
+    const i = await lookup(P, KB);
+    assert.deepEqual(i, {
+      spec: { provider: "polymarket", id: "test-market", outcome: undefined },
+      title: "Will it happen?", p: 0.42, endDate: "2027-06-30", outcomes: ["Yes", "No"], url: "https://polymarket.com/event/test-event",
+    });
+  });
+
+  it("tracks another outcome by name, case-insensitively", async () => {
+    routes({ "/markets/slug/": ok(gamma()), "midpoint?token_id=tok-no": ok({ mid: "0.58" }) });
+    const i = await lookup({ ...P, outcome: "no" }, KB);
+    assert.deepEqual([i.spec.outcome, i.p], ["No", 0.58]);
+  });
+
+  it("drops the outcome from the spec when it's the first one", async () => {
+    routes({ "/markets/slug/": ok(gamma()), midpoint: ok({ mid: "0.4" }) });
+    assert.equal((await lookup({ ...P, outcome: "Yes" }, KB)).spec.outcome, undefined);
+  });
+
+  it("rejects an outcome the market doesn't have", async () => {
+    routes({ "/markets/slug/": ok(gamma()) });
+    await assert.rejects(lookup({ ...P, outcome: "Maybe" }, KB), /Outcome "Maybe" not in \[Yes, No\]/);
+  });
+
+  it("falls back to Gamma's price when the midpoint fails or is empty", async () => {
+    routes({ "/markets/slug/": ok(gamma()), midpoint: { status: 500 } });
+    assert.equal((await lookup(P, KB)).p, 0.4);
+    routes({ "/markets/slug/": ok(gamma()), midpoint: ok({}) });
+    assert.equal((await lookup({ ...P, outcome: "No" }, KB)).p, 0.6);
+  });
+
+  it("skips the midpoint when there's no token", async () => {
+    routes({ "/markets/slug/": ok(gamma({ clobTokenIds: undefined })) });
+    assert.equal((await lookup(P, KB)).p, 0.4);
+    assert.ok(!__requests.some((u) => u.includes("midpoint")));
+  });
+
+  it("copes with list fields given as real arrays, and with missing fields", async () => {
+    routes({ "/markets/slug/": ok({ slug: "s", outcomes: ["Up", "Down"], outcomePrices: [] }) });
+    const i = await lookup(P, KB);
+    assert.deepEqual([i.title, i.p, i.endDate, i.url, i.outcomes], ["test-market", undefined, undefined, undefined, ["Up", "Down"]]);
+  });
+
+  it("uses endDateIso when endDate is missing", async () => {
+    routes({ "/markets/slug/": ok(gamma({ endDate: undefined, endDateIso: "2027-01-05" })), midpoint: ok({ mid: "0.4" }) });
+    assert.equal((await lookup(P, KB)).endDate, "2027-01-05");
+  });
+
+  describe("event slugs", () => {
+    it("accepts an event with exactly one market", async () => {
+      routes({ "/markets/slug/": { status: 404 }, "/events?slug=the-event": ok([{ markets: [gamma({ slug: "only-market" })] }]), midpoint: ok({ mid: "0.4" }) });
+      assert.equal((await lookup({ ...P, id: "the-event" }, KB)).spec.id, "only-market");
+    });
+    it("lists a few market slugs for a multi-market event", async () => {
+      const ms = ["a", "b", "c", "d", "e"].map((s) => ({ slug: s }));
+      routes({ "/markets/slug/": { status: 404 }, "/events?slug=": ok([{ markets: ms }]) });
+      await assert.rejects(lookup(P, KB), /That's an event with 5 markets\. Use one market's slug, e\.g\. a, b, c, d$/);
+    });
+    it("shows ? for event markets without a slug", async () => {
+      routes({ "/markets/slug/": { status: 404 }, "/events?slug=": ok([{ markets: [{ slug: "a" }, {}] }]) });
+      await assert.rejects(lookup(P, KB), /e\.g\. a, \?$/);
+    });
+    it("keeps the requested slug if the event's only market has none", async () => {
+      routes({ "/markets/slug/": { status: 404 }, "/events?slug=": ok([{ markets: [gamma({ slug: undefined })] }]), midpoint: ok({ mid: "0.4" }) });
+      assert.equal((await lookup(P, KB)).spec.id, "test-market");
+    });
+    it("says not found when neither exists", async () => {
+      routes({ "/markets/slug/": { status: 404 }, "/events?slug=": ok([]) });
+      await assert.rejects(lookup(P, KB), /Polymarket market "test-market" not found/);
+    });
+    it("treats a market response without a slug as not found", async () => {
+      routes({ "/markets/slug/": ok({}), "/events?slug=": ok(null) });
+      await assert.rejects(lookup(P, KB), /not found/);
+    });
+    it("passes server errors through instead of trying the event", async () => {
+      routes({ "/markets/slug/": { status: 503 } });
+      await assert.rejects(lookup(P, KB), /HTTP 503/);
+      assert.equal(__requests.length, 1);
+    });
+  });
+});
+
+describe("checkResolution", () => {
+  for (const [result, want] of [["yes", { result: "yes" }], ["no", { result: "no" }], ["YES", { result: "yes" }], ["void", { result: "void" }], ["voided", { result: "void" }], ["", null], [undefined, null], ["scalar", null]] as const) {
+    it(`Kalshi result ${JSON.stringify(result)} → ${JSON.stringify(want)}`, async () => {
+      routes({ "/markets/": kalshiMarket({ result }) });
+      assert.deepEqual(await checkResolution(K, KB), want);
+    });
+  }
+
+  const settled = (prices: string, extra: Record<string, unknown> = {}) => ok([gamma({ closed: true, outcomePrices: prices, ...extra })]);
+  it("Polymarket: the tracked outcome won", async () => {
+    routes({ "closed=true": settled('["1","0"]') });
+    assert.deepEqual(await checkResolution(P, KB), { result: "yes" });
+  });
+  it("Polymarket: the tracked outcome lost", async () => {
+    routes({ "closed=true": settled('["1","0"]') });
+    assert.deepEqual(await checkResolution({ ...P, outcome: "No" }, KB), { result: "no" });
+    routes({ "closed=true": settled('["0","1"]') });
+    assert.deepEqual(await checkResolution(P, KB), { result: "no" });
+  });
+  it("Polymarket: closed but not settled yet stays open", async () => {
+    routes({ "closed=true": settled('["0.99","0.01"]') });
+    assert.equal(await checkResolution(P, KB), null);
+    routes({ "closed=true": settled("[]") });
+    assert.equal(await checkResolution(P, KB), null);
+    routes({ "closed=true": settled('["0.5","0.5"]') });
+    assert.equal(await checkResolution(P, KB), null);
+  });
+  it("Polymarket: falls back to the market path when the closed query misses", async () => {
+    routes({ "closed=true": ok([]), "/markets/slug/": ok(gamma({ closed: true, outcomePrices: '["0","1"]' })) });
+    assert.deepEqual(await checkResolution(P, KB), { result: "no" });
+  });
+  it("Polymarket: an open market is unresolved", async () => {
+    routes({ "closed=true": ok([]), "/markets/slug/": ok(gamma()) });
+    assert.equal(await checkResolution(P, KB), null);
+  });
+  it("Polymarket: a tracked outcome that vanished is an error, not a silent result", async () => {
+    routes({ "closed=true": settled('["1","0"]') });
+    await assert.rejects(checkResolution({ ...P, outcome: "Maybe" }, KB), /Outcome "Maybe"/);
+  });
+  it("Polymarket: queries closed markets uncached by slug", async () => {
+    routes({ "closed=true": settled('["1","0"]') });
+    await checkResolution({ ...P, id: "a b" }, KB);
+    assert.equal(__requests[0], "https://gamma-api.polymarket.com/markets?slug=a%20b&closed=true");
+  });
+});
+
+describe("checkMarket", () => {
+  it("Kalshi: returns the result when settled", async () => {
+    routes({ "/markets/": kalshiMarket({ result: "no", yes_bid_dollars: 0.01, yes_ask_dollars: 0.02 }) });
+    assert.deepEqual(await checkMarket(K, KB), { resolution: { result: "no" } });
+    routes({ "/markets/": kalshiMarket({ result: "void" }) });
+    assert.deepEqual(await checkMarket(K, KB), { resolution: { result: "void" } });
+  });
+  it("Kalshi: returns the current price while open, in one request", async () => {
+    routes({ "/markets/": kalshiMarket({ result: "", yes_bid_dollars: 0.3, yes_ask_dollars: 0.34 }) });
+    const r = await checkMarket(K, KB);
+    assert.equal(r.resolution, null);
+    assert.ok(Math.abs(r.p! - 0.32) < 1e-9);
+    assert.equal(__requests.length, 1);
+  });
+  it("Polymarket: returns the result when settled", async () => {
+    routes({ "closed=true": ok([gamma({ closed: true, outcomePrices: '["1","0"]' })]) });
+    assert.deepEqual(await checkMarket(P, KB), { resolution: { result: "yes" } });
+  });
+  it("Polymarket: returns the current price while open", async () => {
+    routes({ "closed=true": ok([]), "/markets/slug/": ok(gamma()), midpoint: ok({ mid: "0.47" }) });
+    assert.deepEqual(await checkMarket(P, KB), { resolution: null, p: 0.47 });
+  });
+});

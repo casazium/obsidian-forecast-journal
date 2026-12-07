@@ -51,8 +51,8 @@ export function parseMarketInput(input: string): MarketSpec | string {
   const pm = /polymarket\.com\/(?:[a-z-]+\/)?(event|market)\/([^/?#]+)(?:\/([^/?#]+))?/i.exec(s);
   if (pm) return { provider: "polymarket", id: pm[3] ?? pm[2] }; // event URL with one market also works (see gammaMarket)
   if (/kalshi\.com/i.test(s)) {
-    const last = s.split(/[/?#]/).filter(Boolean).pop();
-    if (last && /^KX[A-Z0-9-]+$/i.test(last)) return { provider: "kalshi", id: last.toUpperCase() };
+    const last = s.replace(/[?#].*$/, "").split("/").filter(Boolean).pop();
+    if (last && /^KX[A-Z0-9.-]+$/i.test(last)) return { provider: "kalshi", id: last.toUpperCase() };
     return "For Kalshi, paste the market ticker (e.g. KXWC-30-ESP) rather than the page URL";
   }
   if (/^KX[A-Z0-9.-]+$/i.test(s)) return { provider: "kalshi", id: s.toUpperCase() };

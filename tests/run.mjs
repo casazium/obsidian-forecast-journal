@@ -1,18 +1,33 @@
-// Bundles the tests (with a tiny Obsidian shim) and runs them in Node.
-import esbuild from "esbuild";
-import { execFileSync } from "node:child_process";
+// Runs the tests with Node's test runner. TypeScript is compiled per file on load (tests/loader.mjs).
+//   node tests/run.mjs              unit tests (offline)
+//   node tests/run.mjs --coverage   unit tests + coverage report; fails below the thresholds
+//   node tests/run.mjs --live       also the live checks against the real Kalshi / Polymarket APIs
+import { spawnSync } from "node:child_process";
+import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const out = path.join(here, ".out", "journal.test.mjs");
-await esbuild.build({
-  entryPoints: [path.join(here, "journal.test.ts")],
-  bundle: true,
-  platform: "node",
-  format: "esm",
-  outfile: out,
-  alias: { obsidian: path.join(here, "obsidian-shim.ts") },
-  logLevel: "warning",
-});
-execFileSync(process.execPath, [out], { stdio: "inherit" });
+const root = path.dirname(here);
+const coverage = process.argv.includes("--coverage");
+
+const files = readdirSync(path.join(here, "unit")).filter((f) => f.endsWith(".test.ts")).sort().map((f) => path.join("tests", "unit", f));
+if (process.argv.includes("--live") || process.env.LIVE) files.push(path.join("tests", "live.test.ts"));
+
+// The coverage target is the plugin's logic. The DOM views (dashboard, modals, embeds, chips, settings)
+// need a real Obsidian window, so they're checked by hand in a test vault and left out of the numbers.
+const UI = ["src/main.ts", "src/embed.ts", "src/journal/dashboard.ts", "src/journal/modals.ts", "src/journal/inline.ts"];
+const args = ["--import", "./tests/register.mjs", "--enable-source-maps", "--test"];
+if (coverage) {
+  args.push(
+    "--experimental-test-coverage",
+    "--test-coverage-include=src/**",
+    ...UI.map((f) => `--test-coverage-exclude=${f}`),
+    // Type-only lines (interfaces, `import type`) show as uncovered, so lines can't reach 100.
+    "--test-coverage-lines=98",
+    "--test-coverage-branches=98",
+    "--test-coverage-functions=100",
+  );
+}
+const r = spawnSync(process.execPath, [...args, ...files], { stdio: "inherit", cwd: root });
+process.exit(r.status ?? 1);

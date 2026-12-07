@@ -22,9 +22,17 @@ export function forecastForFile(app: App, file: TFile | null): Forecast | null {
 
 const round = (p: number) => Math.round(p * 10000) / 10000;
 
+/**
+ * A file name from a question: no characters that break links or paths on any platform, no leading dot
+ * (Obsidian hides dotfiles), no trailing dots or spaces (Windows drops them, so the path wouldn't match),
+ * at most 80 characters, never splitting an emoji.
+ */
 function sanitizeName(q: string): string {
-  const s = q.replace(/[\\/:*?"<>|#^[\]]/g, "").replace(/\s+/g, " ").trim();
-  return (s.length > 80 ? s.slice(0, 80).trim() : s) || "Forecast";
+  const clean = (s: string) => s.replace(/\s+/g, " ").replace(/^[\s.]+|[\s.]+$/g, "");
+  let s = clean(q.replace(/[\\/:*?"<>|#^[\]]/g, ""));
+  const chars = Array.from(s);
+  if (chars.length > 80) s = clean(chars.slice(0, 80).join(""));
+  return s || "Forecast";
 }
 
 async function uniquePath(app: App, folder: string, name: string): Promise<string> {

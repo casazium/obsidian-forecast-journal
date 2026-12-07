@@ -57,6 +57,25 @@ export interface CalibrationBin {
   n: number;
   meanForecast: number;
   hitRate: number;
+  /** 95% Wilson interval for the true hit rate, given n forecasts in the bin. */
+  ciLo: number;
+  ciHi: number;
+}
+
+/** Bins with fewer forecasts than this are drawn faded: their hit rate is mostly noise. */
+export const SPARSE_BIN = 5;
+
+/**
+ * Wilson score interval for a binomial proportion (95% by default). Unlike the plain ±1.96·SE
+ * interval it stays inside [0, 1] and behaves sensibly at 0/n and n/n, which small bins hit often.
+ */
+export function wilson(hits: number, n: number, z = 1.96): { lo: number; hi: number } {
+  if (n <= 0) return { lo: 0, hi: 1 };
+  const p = hits / n, z2 = z * z;
+  const denom = 1 + z2 / n;
+  const center = (p + z2 / (2 * n)) / denom;
+  const half = (z * Math.sqrt((p * (1 - p)) / n + z2 / (4 * n * n))) / denom;
+  return { lo: Math.max(0, center - half), hi: Math.min(1, center + half) };
 }
 
 export interface TopicRow {
@@ -109,7 +128,9 @@ export function summarize(all: Forecast[], mode: ScoringMode = "time", binCount 
     const lo = i / binCount, hi = (i + 1) / binCount;
     const inBin = scored.filter((s) => s.p >= lo && (i === binCount - 1 ? s.p <= hi : s.p < hi));
     if (!inBin.length) continue;
-    bins.push({ lo, hi, n: inBin.length, meanForecast: mean(inBin.map((s) => s.p))!, hitRate: inBin.filter((s) => s.yes).length / inBin.length });
+    const hits = inBin.filter((s) => s.yes).length;
+    const ci = wilson(hits, inBin.length);
+    bins.push({ lo, hi, n: inBin.length, meanForecast: mean(inBin.map((s) => s.p))!, hitRate: hits / inBin.length, ciLo: ci.lo, ciHi: ci.hi });
   }
 
   const byTopic = new Map<string, ScoredForecast[]>();

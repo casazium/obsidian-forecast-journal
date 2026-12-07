@@ -5,7 +5,7 @@ import { AttentionItem, AttentionSettings, Observed, needsAttention } from "./at
 import { InlineHost } from "./inline";
 import { NewForecastModal, ResolveForecastModal, UpdateForecastModal } from "./modals";
 import { ResolverHost, checkAllResolutions } from "./resolver";
-import { CalibrationBin, ScoringMode, Summary, summarize } from "./scoring";
+import { CalibrationBin, SPARSE_BIN, ScoringMode, Summary, summarize } from "./scoring";
 import { Forecast, fmtPct, isDue, today } from "./schema";
 import { listForecasts } from "./store";
 
@@ -220,15 +220,20 @@ export class ForecastDashboard extends MarkdownRenderChild {
     // Table view of the same data (accessible, and exact numbers).
     const table = wrap.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
     const hr = table.createEl("thead").createEl("tr");
-    for (const h of ["Your forecast", "Count", "Avg forecast", "Happened"]) hr.createEl("th", { text: h });
+    for (const h of ["Your forecast", "Count", "Avg forecast", "Happened", "Plausible range"]) hr.createEl("th", { text: h });
     const tb = table.createEl("tbody");
     for (const bin of s.bins) {
-      const tr = tb.createEl("tr");
+      const tr = tb.createEl("tr", { cls: bin.n < SPARSE_BIN ? "fj-sparse" : "" });
       tr.createEl("td", { text: `${Math.round(bin.lo * 100)}–${Math.round(bin.hi * 100)}%`, cls: "fj-num" });
       tr.createEl("td", { text: String(bin.n), cls: "fj-num" });
       tr.createEl("td", { text: fmtPct(bin.meanForecast), cls: "fj-num" });
       tr.createEl("td", { text: fmtPct(bin.hitRate), cls: "fj-num" });
+      tr.createEl("td", { text: `${fmtPct(bin.ciLo)}–${fmtPct(bin.ciHi)}`, cls: "fj-num" });
     }
+    root.createDiv({
+      cls: "fj-muted fj-note",
+      text: `Bars show the 95% plausible range for how often each bin's forecasts really come true, given how few there are. A bar that crosses the diagonal is consistent with good calibration. Faded bins have fewer than ${SPARSE_BIN} forecasts.`,
+    });
   }
 
   private calibrationChart(el: HTMLElement, bins: CalibrationBin[]) {
@@ -253,9 +258,13 @@ export class ForecastDashboard extends MarkdownRenderChild {
     for (const b of bins) {
       const cx = x(b.meanForecast), cy = y(b.hitRate);
       const r = 4 + 5 * Math.sqrt(b.n / maxN); // ≥ 8px markers, area grows with count
-      svgEl("circle", { cx, cy, r, class: "fj-dot" }, svg);
+      const g = svgEl("g", { class: b.n < SPARSE_BIN ? "fj-bin is-sparse" : "fj-bin" }, svg);
+      // 95% Wilson interval for the hit rate, drawn behind the dot.
+      svgEl("line", { x1: cx, x2: cx, y1: y(b.ciLo), y2: y(b.ciHi), class: "fj-ci" }, g);
+      for (const v of [b.ciLo, b.ciHi]) svgEl("line", { x1: cx - 4, x2: cx + 4, y1: y(v), y2: y(v), class: "fj-ci" }, g);
+      svgEl("circle", { cx, cy, r, class: "fj-dot" }, g);
       const hit = svgEl("circle", { cx, cy, r: Math.max(r + 6, 12), class: "fj-hit" }, svg);
-      const text = `${Math.round(b.lo * 100)}–${Math.round(b.hi * 100)}% bin · ${b.n} forecast${b.n === 1 ? "" : "s"}\nYou said ${fmtPct(b.meanForecast)} on average · happened ${fmtPct(b.hitRate)}`;
+      const text = `${Math.round(b.lo * 100)}–${Math.round(b.hi * 100)}% bin · ${b.n} forecast${b.n === 1 ? "" : "s"}\nYou said ${fmtPct(b.meanForecast)} on average · happened ${fmtPct(b.hitRate)}\n95% plausible range: ${fmtPct(b.ciLo)}–${fmtPct(b.ciHi)}${b.n < SPARSE_BIN ? " (too few to judge)" : ""}`;
       hit.addEventListener("mouseenter", () => this.showTip(text, hit));
       hit.addEventListener("mouseleave", () => this.tooltip.removeClass("is-visible"));
     }

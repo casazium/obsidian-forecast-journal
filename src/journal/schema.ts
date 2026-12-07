@@ -54,7 +54,10 @@ const prob = (v: unknown): number | undefined => {
   return n !== undefined && n >= 0 && n <= 1 ? n : undefined;
 };
 
-/** "35", "35%", "0.35" -> 0.35. Values > 1 are read as percentages. */
+/**
+ * "35", "35%", "0.35" -> 0.35. A bare number of 1 or more is a percentage ("1" is 1%, as in an inline
+ * forecast), below 1 a fraction. Results are rounded to 10 decimals so "99.9%" is exactly 0.999.
+ */
 export function parseProbability(s: string): number | undefined {
   const raw = s.trim();
   const percent = raw.endsWith("%"); // "1%" and "0.5%" are percentages, whatever their size
@@ -62,7 +65,7 @@ export function parseProbability(s: string): number | undefined {
   if (!t) return undefined;
   const n = Number(t);
   if (!Number.isFinite(n)) return undefined;
-  const p = percent || n > 1 ? n / 100 : n;
+  const p = Math.round((percent || n >= 1 ? n / 100 : n) * 1e10) / 1e10;
   return p >= 0 && p <= 1 ? p : undefined;
 }
 
@@ -89,10 +92,12 @@ export function parseMarketField(market: unknown, outcome: unknown): MarketSpec 
 /** Scalar frontmatter value as a string; objects and lists aren't valid here. */
 const str = (v: unknown): string | undefined =>
   typeof v === "string" ? (v === "" ? undefined : v) : typeof v === "number" || typeof v === "boolean" ? String(v) : undefined;
-// YAML may turn dates into Date objects in some tools; normalise to YYYY-MM-DD.
+// YAML may turn dates into Date objects in some tools; normalise to YYYY-MM-DD, and ignore anything
+// that isn't a date (so "resolves: someday" can't sort as a date or trip the reminders).
 const date = (v: unknown) => {
-  if (v instanceof Date) return v.toISOString().slice(0, 10);
-  return str(v)?.slice(0, 10);
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? undefined : v.toISOString().slice(0, 10);
+  const d = str(v)?.slice(0, 10);
+  return d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : undefined;
 };
 
 /** Build a Forecast from frontmatter, or null if this note isn't a (valid) forecast. */
@@ -101,7 +106,8 @@ export function fromFrontmatter(path: string, basename: string, fm: Record<strin
   const forecast = prob(fm.forecast);
   if (forecast === undefined) return null;
   const rawStatus = (str(fm.status) ?? "open").toLowerCase();
-  const rawResult = (str(fm.result) ?? "").toLowerCase();
+  // `result: yes` is the boolean true to a YAML 1.1 parser (some sync tools and editors), so accept both.
+  const rawResult = fm.result === true ? "yes" : fm.result === false ? "no" : (str(fm.result) ?? "").toLowerCase();
   const result = rawResult === "yes" || rawResult === "no" ? rawResult : undefined;
   const status: Forecast["status"] = rawStatus === "void" ? "void" : result ? "resolved" : "open";
   const marketP = prob(fm.market_p);
