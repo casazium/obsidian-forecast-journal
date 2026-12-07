@@ -1,7 +1,7 @@
 import { at, forecast } from "../helpers";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { CHANCE_BRIER, CHANCE_LOG, HORIZONS, LOG_CLAMP, SPARSE_BIN, breakdown, brier, horizonBucket, horizonParts, horizonRows, logLoss, scoreOne, skill, summarize, timeWeighted, wilson } from "../../src/journal/scoring";
+import { CHANCE_BRIER, CHANCE_LOG, HORIZONS, LOG_CLAMP, SPARSE_BIN, breakdown, brier, horizonBucket, horizonParts, horizonRows, isLate, logLoss, scoreOne, skill, summarize, timeWeighted, wilson } from "../../src/journal/scoring";
 
 const close = (got: number | undefined, want: number, eps = 1e-9) =>
   assert.ok(got !== undefined && Math.abs(got - want) < eps, `got ${got}, want ${want}`);
@@ -475,5 +475,121 @@ describe("exclude from stats", () => {
   it("scores nothing when everything is excluded", () => {
     const s = summarize([out[0]], "time");
     assert.deepEqual([s.resolved, s.youAll, s.breakdown, s.bins, s.horizons, s.excluded], [0, undefined, undefined, [], [], 1]);
+  });
+});
+
+describe("isLate", () => {
+  // First forecast Dec 1 00:00; resolves `resolvedAt`.
+  const f = (resolvedAt?: string, history = ["2026-12-01 00:00 · me 90%"]) =>
+    forecast({ forecast: 0.9, result: "yes", resolved_at: resolvedAt, history });
+
+  it("is late when first made less than the cutoff before resolving", () => {
+    assert.equal(isLate(f("2026-12-07 23:59"), 7), true);
+    assert.equal(isLate(f("2026-12-01 00:00"), 7), true); // made and resolved at the same moment
+  });
+  it("is on time at exactly the cutoff, and after it", () => {
+    assert.equal(isLate(f("2026-12-08 00:00"), 7), false);
+    assert.equal(isLate(f("2027-03-01 00:00"), 7), false);
+  });
+  it("measures from the first forecast, not the latest, whatever order history is in", () => {
+    const h = ["2026-12-20 00:00 · me 99%", "2026-11-01 00:00 · me 40%"];
+    assert.equal(isLate(f("2026-12-21 00:00", h), 7), false);
+    assert.equal(isLate(f("2026-11-05 00:00", h), 7), true);
+  });
+  it("counts a forecast first made after the question resolved as late", () => {
+    assert.equal(isLate(f("2026-11-25 00:00"), 7), true);
+  });
+  it("takes fractional cutoffs", () => {
+    assert.equal(isLate(f("2026-12-01 11:00"), 0.5), true);
+    assert.equal(isLate(f("2026-12-01 12:00"), 0.5), false);
+  });
+  for (const off of [0, -1, NaN]) {
+    it(`never calls anything late with a cutoff of ${off}, even a forecast made after it resolved`, () => {
+      assert.equal(isLate(f("2026-12-01 00:00"), off), false);
+      assert.equal(isLate(f("2026-11-25 00:00"), off), false);
+    });
+  }
+  it("is never late without a resolve time, since there's nothing to measure against", () => {
+    assert.equal(isLate(f(undefined), 7), false);
+  });
+  it("falls back to the resolved date when there's no resolve time", () => {
+    const g = forecast({ forecast: 0.9, result: "yes", resolved: "2026-12-03", history: ["2026-12-01 00:00 · me 90%"] });
+    assert.equal(isLate(g, 7), true);
+  });
+  it("ignores open forecasts' missing dates gracefully", () => {
+    assert.equal(isLate(forecast({ forecast: 0.5 }), 7), false);
+  });
+});
+
+describe("late forecasts in summarize", () => {
+  // Two early forecasts (made months ahead) and one late, confident and right.
+  const early1 = forecast({ forecast: 0.7, market_p: 0.6, result: "yes", topic: "Tech", resolved_at: "2026-12-01 00:00", history: ["2026-06-01 00:00 · me 70% · mkt 60%"] }, "F/e1.md");
+  const early2 = forecast({ forecast: 0.4, result: "no", topic: "Tech", resolved_at: "2026-12-01 00:00", history: ["2026-06-01 00:00 · me 40%"] }, "F/e2.md");
+  const late = forecast({ forecast: 0.98, market_p: 0.95, result: "yes", topic: "Sport", resolved_at: "2026-12-03 00:00", history: ["2026-12-01 00:00 · me 98% · mkt 95%"] }, "F/l.md");
+  const lateNoMkt = forecast({ forecast: 0.97, result: "yes", topic: "Tech", resolved_at: "2026-12-03 00:00", history: ["2026-12-02 00:00 · me 97%"] }, "F/l2.md");
+  const all = [early1, early2, late, lateNoMkt];
+
+  for (const mode of ["time", "latest"] as const) {
+    it(`${mode}: leaves late forecasts out of absolute scores exactly as if they weren't there`, () => {
+      const withLate = summarize(all, mode, 10, 7), onlyEarly = summarize([early1, early2], mode, 10, 7);
+      for (const k of ["youAll", "skillVsChance", "logAll", "bins", "breakdown", "topics"] as const) assert.deepEqual(withLate[k], onlyEarly[k], k);
+    });
+  }
+
+  it("keeps them head-to-head with the market, in wins/losses and in the horizons table", () => {
+    const on = summarize(all, "time", 10, 7), off = summarize(all, "time", 10, 0);
+    for (const k of ["h2hN", "youH2H", "marketH2H", "edge", "skillVsMarket", "logH2H", "marketLogH2H", "wins", "losses", "horizons", "resolved"] as const) {
+      assert.deepEqual(on[k], off[k], k);
+    }
+    assert.equal(on.h2hN, 2);
+    assert.equal(on.wins, 2); // early1, and the late 98% vs 95%, which still beats the market
+  });
+
+  it("counts them, gives their mean Brier, and marks each one", () => {
+    const s = summarize(all, "time", 10, 7);
+    assert.equal(s.late, 2);
+    close(s.lateYou, (brier(0.98, true) + brier(0.97, true)) / 2);
+    assert.deepEqual(s.scored.map((x) => [x.f.path, x.late]), [["F/e1.md", false], ["F/e2.md", false], ["F/l.md", true], ["F/l2.md", true]]);
+  });
+
+  it("does make the absolute Brier less flattering, which is the point", () => {
+    assert.ok(summarize(all, "time", 10, 7).youAll! > summarize(all, "time", 10, 0).youAll!);
+  });
+
+  it("changes nothing with the cutoff off (0), which is also the default", () => {
+    const s = summarize(all, "time", 10, 0);
+    assert.deepEqual([s.late, s.lateYou], [0, undefined]);
+    assert.ok(s.scored.every((x) => !x.late));
+    assert.deepEqual(summarize(all, "time"), s);
+  });
+
+  it("a wider cutoff catches more", () => {
+    assert.equal(summarize(all, "time", 10, 365).late, 4);
+    assert.equal(summarize(all, "time", 10, 1.5).late, 1); // only the one made a day before
+  });
+
+  it("when every resolved forecast is late, absolute scores are empty but the market comparison isn't", () => {
+    const s = summarize([late, lateNoMkt], "time", 10, 7);
+    assert.deepEqual([s.resolved, s.late, s.youAll, s.skillVsChance, s.logAll, s.breakdown, s.bins, s.topics], [2, 2, undefined, undefined, undefined, undefined, [], []]);
+    assert.equal(s.h2hN, 1);
+    assert.ok(s.skillVsMarket! > 0);
+    assert.equal(s.scored.length, 2);
+  });
+
+  it("applies to multiple-choice forecasts too", () => {
+    const mc = forecast({ options: ["A", "B", "C"], forecast: [0.9, 0.05, 0.05], status: "resolved", result: "A", resolved_at: "2026-12-02 00:00", history: ["2026-12-01 00:00 · me 90% / 5% / 5%"] }, "F/mc.md");
+    const s = summarize([early1, mc], "time", 10, 7);
+    assert.equal(s.late, 1);
+    assert.deepEqual(s.bins, summarize([early1], "time", 10, 7).bins);
+    assert.equal(summarize([early1, mc], "time", 10, 0).bins.reduce((n, b) => n + b.n, 0), 4);
+  });
+
+  it("leaves excluded forecasts out of the late count", () => {
+    const ex = forecast({ forecast: 0.98, result: "yes", resolved_at: "2026-12-03 00:00", history: ["2026-12-01 00:00 · me 98%"], exclude_from_stats: true });
+    assert.equal(summarize([early1, ex], "time", 10, 7).late, 0);
+  });
+
+  it("scoreOne alone never marks a forecast late", () => {
+    assert.equal(scoreOne(late, "time")!.late, false);
   });
 });

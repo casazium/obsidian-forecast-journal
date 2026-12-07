@@ -184,6 +184,14 @@ both numbers.
 questions where both were scored: ▲ 17% means your Brier is 17% lower than the market's. The Brier tile
 says the same against always saying 50% (Brier 0.25).
 
+**Late forecasts.** A forecast first made less than a week before its question resolved is marked *late*
+and left out of your Brier, log score, calibration chart, breakdown and topic table: when the answer is
+nearly known anyone scores well, so a habit of logging easy last-minute calls would flatter you. Late
+forecasts still count in "You vs the market" (the market was just as close to the answer, so the comparison
+is fair) and in the time-to-resolution table. The dashboard says how many there are and what they scored,
+and marks each one in the Resolved list. Change the cutoff with *Late forecasts (days)* in settings; 0
+counts every forecast. Only forecasts with a resolve time (`resolved_at`, or `resolved`) can be late.
+
 **What's in your Brier score.** The dashboard splits your Brier into the Murphy decomposition:
 *calibration error* (lower is better: do your 70%s happen 70% of the time?), *discrimination* (higher is
 better: how well your forecasts separate what happens from what doesn't) and *difficulty* (the base rate's

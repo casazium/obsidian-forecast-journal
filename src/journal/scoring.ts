@@ -118,6 +118,8 @@ export interface ScoredForecast {
   p: number;
   latest: { you: number; market?: number; logYou: number; logMarket?: number };
   time: TimeWeighted;
+  /** First made too close to resolution to count in your absolute scores (see `isLate`). Set by `summarize`. */
+  late: boolean;
 }
 
 export interface CalibrationBin {
@@ -293,6 +295,16 @@ export interface Summary {
   excluded: number;
   /** Of those, how many are resolved YES/NO, i.e. would otherwise have been scored. */
   excludedResolved: number;
+  /**
+   * Resolved forecasts first made less than `lateDays` before resolution. A forecast made when the answer is
+   * nearly known scores well whoever makes it, so these are left out of your absolute scores (youAll,
+   * skillVsChance, logAll, calibration, breakdown, topics). They stay head-to-head with the market, which
+   * was just as close to the answer, and in the time-to-resolution table, which is about exactly that.
+   */
+  late: number;
+  /** Mean Brier of the late forecasts, to show what leaving them out changed. */
+  lateYou?: number;
+  /** Over resolved forecasts that aren't late. */
   youAll?: number;
   h2hN: number;
   youH2H?: number;
@@ -330,7 +342,7 @@ export function scoreOne(f: Forecast, mode: ScoringMode): ScoredForecast | null 
   const active = mode === "time"
     ? { you: time.you, market: time.market, logYou: time.logYou, logMarket: time.logMarket, p: time.meanP }
     : { ...latest, p: f.forecast };
-  return { f, yes, outcome: yes ? "Yes" : "No", pairs: [{ p: active.p, yes }], latest, time, ...active };
+  return { f, yes, outcome: yes ? "Yes" : "No", pairs: [{ p: active.p, yes }], latest, time, ...active, late: false };
 }
 
 function scoreMulti(f: Forecast, mode: ScoringMode): ScoredForecast | null {
@@ -342,19 +354,33 @@ function scoreMulti(f: Forecast, mode: ScoringMode): ScoredForecast | null {
   const active = mode === "time" ? { you: time.you, logYou: time.logYou, p: time.meanP } : { ...latest, p: probs[w] };
   return {
     f, yes: false, outcome: f.options![w], pairs: ps.map((p, i) => ({ p, yes: i === w })),
-    latest, time, ...active,
+    latest, time, ...active, late: false,
   };
 }
 
-export function summarize(everything: Forecast[], mode: ScoringMode = "time", binCount = 10): Summary {
+/**
+ * Whether a resolved forecast was first made less than `lateDays` days before it resolved. Needs both
+ * dates; 0 (or less) turns the check off.
+ */
+export function isLate(f: Forecast, lateDays: number): boolean {
+  if (!(lateDays > 0) || f.resolvedAt === undefined || !f.history.length) return false;
+  const first = Math.min(...f.history.map((h) => h.t));
+  return f.resolvedAt - first < lateDays * DAY;
+}
+
+export function summarize(everything: Forecast[], mode: ScoringMode = "time", binCount = 10, lateDays = 0): Summary {
   const all = everything.filter((f) => !f.excluded);
   const scored = all.map((f) => scoreOne(f, mode)).filter((s): s is ScoredForecast => !!s);
+  for (const s of scored) s.late = isLate(s.f, lateDays);
+  // Absolute scores leave late forecasts out; head-to-head with the market keeps them.
+  const onTime = scored.filter((s) => !s.late);
+  const late = scored.filter((s) => s.late);
   const h2h = scored.filter((s) => s.market !== undefined);
   const youH2H = mean(h2h.map((s) => s.you));
   const marketH2H = mean(h2h.map((s) => s.market!));
   const EPS = 1e-9;
 
-  const pairs = scored.flatMap((s) => s.pairs);
+  const pairs = onTime.flatMap((s) => s.pairs);
   const bins: CalibrationBin[] = [];
   for (let i = 0; i < binCount; i++) {
     const lo = i / binCount, hi = (i + 1) / binCount;
@@ -366,7 +392,7 @@ export function summarize(everything: Forecast[], mode: ScoringMode = "time", bi
   }
 
   const byTopic = new Map<string, ScoredForecast[]>();
-  for (const s of scored) {
+  for (const s of onTime) {
     const t = s.f.topic ?? "(no topic)";
     byTopic.set(t, [...(byTopic.get(t) ?? []), s]);
   }
@@ -375,7 +401,7 @@ export function summarize(everything: Forecast[], mode: ScoringMode = "time", bi
     return { topic, n: ss.length, you: mean(ss.map((s) => s.you))!, vsMarketN: h.length, youVsMarket: mean(h.map((s) => s.you)), market: mean(h.map((s) => s.market!)) };
   }).sort((a, b) => b.n - a.n || a.topic.localeCompare(b.topic));
 
-  const youAll = mean(scored.map((s) => s.you));
+  const youAll = mean(onTime.map((s) => s.you));
   return {
     mode,
     // Excluded forecasts still need resolving, so they still count as open (or void).
@@ -384,6 +410,8 @@ export function summarize(everything: Forecast[], mode: ScoringMode = "time", bi
     voided: everything.filter((f) => f.status === "void").length,
     excluded: everything.length - all.length,
     excludedResolved: everything.filter((f) => f.excluded && f.status === "resolved").length,
+    late: late.length,
+    lateYou: mean(late.map((s) => s.you)),
     youAll,
     h2hN: h2h.length,
     youH2H,
@@ -391,7 +419,7 @@ export function summarize(everything: Forecast[], mode: ScoringMode = "time", bi
     edge: youH2H !== undefined && marketH2H !== undefined ? marketH2H - youH2H : undefined,
     skillVsMarket: skill(youH2H, marketH2H),
     skillVsChance: skill(youAll, CHANCE_BRIER),
-    logAll: mean(scored.map((s) => s.logYou)),
+    logAll: mean(onTime.map((s) => s.logYou)),
     logH2H: mean(h2h.map((s) => s.logYou)),
     marketLogH2H: mean(h2h.map((s) => s.logMarket!)),
     breakdown: breakdown(pairs, bins),

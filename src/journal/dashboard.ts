@@ -13,6 +13,8 @@ export interface DashboardHost extends ResolverHost, InlineHost {
   hub: MarketHub;
   scoringMode(): ScoringMode;
   showLogScore(): boolean;
+  /** Forecasts first made less than this many days before resolving are left out of absolute scores; 0 off. */
+  lateDays(): number;
   attentionSettings(): AttentionSettings;
   observed(): Record<string, Observed>;
   snoozed(): Record<string, string>;
@@ -85,6 +87,7 @@ const svgEl = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<strin
   parent?.appendChild(e);
   return e;
 };
+const days = (n: number) => `${n} day${n === 1 ? "" : "s"}`;
 const b3 = (x?: number) => (x === undefined ? "—" : x.toFixed(3));
 /** A skill score as a percentage: 0.123 -> "12%", 0.004 -> "0.4%". */
 const pctSkill = (x: number) => { const v = Math.abs(x) * 100; return `${v < 1 ? v.toFixed(1) : Math.round(v)}%`; };
@@ -161,7 +164,7 @@ export class ForecastDashboard extends MarkdownRenderChild {
     this.tooltip = root.createDiv({ cls: "fj-tooltip" });
 
     const all = listForecasts(this.host.app);
-    const s = summarize(all, this.host.scoringMode());
+    const s = summarize(all, this.host.scoringMode(), 10, this.host.lateDays());
 
     this.renderHeader(root, s, all);
     this.renderAttentionSection(root);
@@ -206,10 +209,15 @@ export class ForecastDashboard extends MarkdownRenderChild {
     }
     const how = s.mode === "time" ? "each forecast averaged over the time it stood" : "last forecast before resolution";
     const vsChance = s.skillVsChance === undefined ? "" : ` · ${chanceWords(s.skillVsChance)} always saying 50% (0.250)`;
-    tile("Your Brier score", b3(s.youAll), s.resolved ? `Mean over ${s.resolved} resolved (${how}) · 0 is perfect${vsChance}` : "No resolved forecasts yet");
+    const onTime = s.resolved - s.late;
+    const allLate = s.resolved > 0 && onTime === 0;
+    const allLateSub = `All ${s.resolved} resolved forecast${s.resolved === 1 ? " was" : "s were"} first made in the last ${days(this.host.lateDays())} before resolving, so none counts here yet`;
+    tile("Your Brier score", b3(s.youAll), allLate ? allLateSub : s.resolved
+      ? `Mean over ${onTime} resolved${s.late ? `, not counting ${s.late} late` : ""} (${how}) · 0 is perfect${vsChance}`
+      : "No resolved forecasts yet");
     if (this.host.showLogScore()) {
       const vsM = s.logH2H !== undefined ? ` · vs the market: ${b3(s.logH2H)} vs ${b3(s.marketLogH2H)}` : "";
-      tile("Your log score", b3(s.logAll), s.resolved
+      tile("Your log score", b3(s.logAll), allLate ? allLateSub + vsM : s.resolved
         ? `0 is perfect, ${CHANCE_LOG.toFixed(3)} is always 50%; punishes confident misses${vsM}`
         : "No resolved forecasts yet");
     }
@@ -218,6 +226,10 @@ export class ForecastDashboard extends MarkdownRenderChild {
     if (s.excluded) {
       const done = s.excludedResolved ? ` (${s.excludedResolved} resolved)` : "";
       root.createDiv({ cls: "fj-muted fj-note", text: `${s.excluded} forecast${s.excluded === 1 ? " is" : "s are"} excluded from stats${done} and left out of every score below. Run "Include this forecast in stats again" in one to bring it back.` });
+    }
+    if (s.late) {
+      const avg = s.lateYou !== undefined ? ` (their Brier: ${b3(s.lateYou)})` : "";
+      root.createDiv({ cls: "fj-muted fj-note", text: `${s.late} late forecast${s.late === 1 ? "" : "s"}${avg}, first made less than ${days(this.host.lateDays())} before resolving, ${s.late === 1 ? "is" : "are"} left out of your Brier, log score, calibration and topics: by then the answer is usually clear. They still count against the market, which was just as close. Change the cutoff in settings (0 counts everything).` });
     }
     if (s.h2hN > 0 && s.h2hN < 20) root.createDiv({ cls: "fj-muted fj-note", text: `Only ${s.h2hN} scored head-to-head: differences this small are mostly luck. Keep going.` });
   }
@@ -267,7 +279,9 @@ export class ForecastDashboard extends MarkdownRenderChild {
   private renderCalibration(root: HTMLElement, s: Summary) {
     root.createEl("h4", { text: "Calibration" });
     if (!s.bins.length) {
-      root.createDiv({ cls: "fj-muted", text: "Appears once forecasts resolve: are your 70%s right about 70% of the time?" });
+      root.createDiv({ cls: "fj-muted", text: s.resolved && s.late === s.resolved
+        ? "Appears once a forecast you made early enough resolves (late forecasts aren't counted here)."
+        : "Appears once forecasts resolve: are your 70%s right about 70% of the time?" });
       return;
     }
     const wrap = root.createDiv({ cls: "fj-calib" });
@@ -412,7 +426,12 @@ export class ForecastDashboard extends MarkdownRenderChild {
     const rows = [...s.scored].sort((a, b) => (b.f.resolvedOn ?? "").localeCompare(a.f.resolvedOn ?? ""));
     for (const r of rows) {
       const tr = tb.createEl("tr");
-      tr.createEl("td").createEl("a", { text: r.f.question, cls: "fj-link" }).onclick = () => this.open(r.f.path);
+      const q = tr.createEl("td");
+      q.createEl("a", { text: r.f.question, cls: "fj-link" }).onclick = () => this.open(r.f.path);
+      if (r.late) {
+        q.createSpan({ cls: "fj-chip fj-chip-muted", text: "late" })
+          .setAttr("title", `First made less than ${days(this.host.lateDays())} before it resolved: not in your Brier or calibration, still counted against the market`);
+      }
       tr.createEl("td", { text: r.outcome });
       const you = tr.createEl("td", { text: fmtPct(r.p), cls: "fj-num" });
       if (r.f.options) you.title = "Multiple choice: your probability for the option that happened";
