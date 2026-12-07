@@ -90,6 +90,33 @@
   opacity: 0; transition: opacity 80ms;
 }
 .fj-tooltip.is-visible { opacity: 1; }
+
+/* ---------- Per-forecast chart ---------- */
+/* You: the theme accent. Market: the theme's orange, dashed, so the two differ by more than color. */
+.fj-fc { --fj-you: var(--interactive-accent); --fj-market: var(--color-orange); margin: var(--size-4-2) 0; }
+.fj-fc-legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--size-4-1) var(--size-4-4); font-size: var(--font-ui-smaller); color: var(--text-muted); }
+.fj-fc-key { display: inline-flex; align-items: center; gap: var(--size-4-1); color: var(--text-normal); }
+.fj-fc-note { margin-left: auto; }
+.fj-fc-swatch { display: inline-block; width: 16px; height: 0; border-top: 2px solid var(--fj-you); }
+.fj-fc-swatch.is-market { border-top: 2px dashed var(--fj-market); }
+.fj-fc-ring { display: inline-block; width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--fj-market); }
+.fj-fc-plot { position: relative; max-width: 720px; }
+.fj-fc-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.fj-fc-line.is-you { stroke: var(--fj-you); }
+.fj-fc-line.is-market { stroke: var(--fj-market); stroke-dasharray: 6 4; }
+.fj-fc-dot { stroke: var(--background-primary); stroke-width: 2; }
+.fj-fc-dot.is-you { fill: var(--fj-you); }
+.fj-fc-dot.is-market { fill: var(--fj-market); }
+.fj-fc-dot.is-observed { fill: var(--background-primary); stroke: var(--fj-market); }
+.fj-fc-label { fill: var(--text-normal); font-size: 11px; }
+.fj-fc-end { stroke: var(--text-faint); stroke-width: 1; }
+.fj-fc-cross { stroke: var(--text-faint); stroke-width: 1; opacity: 0; }
+.fj-fc-cross.is-visible { opacity: 1; }
+.fj-fc .fj-svg:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; border-radius: var(--radius-s); }
+.fj-fc-tip-head { color: var(--text-muted); }
+.fj-fc-tip-row { display: flex; align-items: center; gap: var(--size-4-1); }
+.fj-fc-table { margin-top: var(--size-4-1); font-size: var(--font-ui-smaller); }
+.fj-fc-table summary { color: var(--text-muted); cursor: pointer; }
 .fj-modal .fj-stack { flex-wrap: wrap; }
 .fj-modal .fj-stack .setting-item-info { flex-basis: 100%; margin: 0 0 var(--size-4-2); }
 .fj-modal .fj-stack .setting-item-control { flex-basis: 100%; justify-content: flex-start; }

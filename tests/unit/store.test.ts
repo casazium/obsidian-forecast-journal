@@ -27,7 +27,7 @@ describe("createForecast", () => {
     assert.match(String(fm.updated), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
     assert.deepEqual(parseHistory(fm.history).map((h) => [h.p, h.m]), [[0.3333, 0.4106]]);
     const body = app.body(file.path);
-    assert.match(body, /```market\npolymarket:slug\noutcome: No\n```/);
+    assert.match(body, /```market\npolymarket:slug\noutcome: No\n```\n\n```forecast-chart\n```\n\n## Reasoning/);
     assert.match(body, /## Reasoning\nBase rate is low\.\n\n## What would change my mind\n- \n\n## Log\n- .* · created · me 33\.3% · market 41\.1%\n$/);
     const f = forecastForFile(app as never, file)!;
     assert.deepEqual([f.status, f.forecast, f.marketP, f.market?.outcome], ["open", 0.3333, 0.4106, "No"]);
@@ -40,6 +40,7 @@ describe("createForecast", () => {
     const fm = app.fm(file.path);
     for (const k of ["market", "outcome", "market_p", "market_p_initial", "resolves", "topic", "origin"]) assert.ok(!(k in fm), k);
     assert.doesNotMatch(app.body(file.path), /```market/);
+    assert.match(app.body(file.path), /^\n```forecast-chart\n```\n\n## Reasoning/);
     assert.match(app.body(file.path), /## Reasoning\n- \n/);
     assert.match(app.body(file.path), /created · me 50\.0%\n$/);
   });

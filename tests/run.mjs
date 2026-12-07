@@ -16,7 +16,7 @@ if (process.argv.includes("--live") || process.env.LIVE) files.push(path.join("t
 
 // The coverage target is the plugin's logic. The DOM views (dashboard, modals, embeds, chips, settings)
 // need a real Obsidian window, so they're checked by hand in a test vault and left out of the numbers.
-const UI = ["src/main.ts", "src/embed.ts", "src/journal/dashboard.ts", "src/journal/modals.ts", "src/journal/inline.ts"];
+const UI = ["src/main.ts", "src/embed.ts", "src/journal/dashboard.ts", "src/journal/modals.ts", "src/journal/inline.ts", "src/journal/forecast-chart.ts"];
 const args = ["--import", "./tests/register.mjs", "--enable-source-maps", "--test"];
 if (coverage) {
   args.push(

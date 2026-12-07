@@ -3,6 +3,7 @@ import { MarketErrorEmbed, MarketEmbed } from "./embed";
 import { MarketHub } from "./hub";
 import { AttentionSettings, Observed } from "./journal/attention";
 import { AttentionBlock, CHANGED_EVENT, DashboardHost, ForecastDashboard, attentionItems } from "./journal/dashboard";
+import { ForecastChartBlock } from "./journal/forecast-chart";
 import { inlineEditorExtension, inlinePostProcessor, saveAllDrafts } from "./journal/inline";
 import { NewForecastModal, ResolveForecastModal, UpdateForecastModal } from "./journal/modals";
 import { checkAllResolutions } from "./journal/resolver";
@@ -43,6 +44,7 @@ interface State {
 }
 
 const DASHBOARD_BLOCK = "```forecasts\n```\n";
+const CHART_BLOCK = "```forecast-chart\n```";
 
 export default class ForecastJournalPlugin extends Plugin implements DashboardHost {
   settings: Settings = { ...DEFAULTS };
@@ -88,6 +90,10 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
     });
     this.registerMarkdownCodeBlockProcessor("forecasts-attention", (_source, el, ctx) => {
       ctx.addChild(new AttentionBlock(el, this, ctx.sourcePath));
+    });
+    // Your probability and the market's over time, for this note or a linked forecast.
+    this.registerMarkdownCodeBlockProcessor("forecast-chart", (source, el, ctx) => {
+      ctx.addChild(new ForecastChartBlock(el, this, source, ctx.sourcePath, CHANGED_EVENT));
     });
     // Inline forecasts: `fc 30% Question | market | date | #topic` anywhere in a note.
     this.registerMarkdownPostProcessor(inlinePostProcessor(this));
@@ -137,6 +143,14 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
           r.saved || r.errors.length
             ? `Saved ${r.saved} inline forecast${r.saved === 1 ? "" : "s"}.${r.errors.length ? `\n${r.errors.join("\n")}` : ""}`
             : "No unsaved inline forecasts in this note."));
+        return true;
+      },
+    });
+    this.addCommand({
+      id: "insert-forecast-chart", name: "Insert forecast chart",
+      editorCheckCallback: (checking, editor, ctx) => {
+        if (!forecastForFile(this.app, ctx.file)) return false; // only in forecast notes; elsewhere, link one inside the block
+        if (!checking) editor.replaceSelection(`${CHART_BLOCK}\n`);
         return true;
       },
     });

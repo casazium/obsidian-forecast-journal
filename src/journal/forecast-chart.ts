@@ -1,0 +1,227 @@
+import { App, MarkdownRenderChild, TFile, debounce } from "obsidian";
+import { Observed } from "./attention";
+import { ChartModel, ChartPoint, buildChartModel, pointAt, spreadLabels } from "./chart-model";
+import { stamp } from "./history";
+import { Forecast, fmtPct } from "./schema";
+import { forecastForFile } from "./store";
+
+/**
+ * The per-forecast chart: your probability and the market's over time, as step lines (each value
+ * holds until the next update, as scoring reads them). Rendered by a ```forecast-chart block, which
+ * charts the note it sits in, or the forecast linked inside it (`[[Forecasts/Will X]]`).
+ */
+
+const SVG = "http://www.w3.org/2000/svg";
+const svgEl = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>, parent?: Element) => {
+  const e = activeDocument.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+  parent?.appendChild(e);
+  return e;
+};
+
+const W = 560, H = 226, L = 40, R = 92, T = 20, B = 26;
+const PW = W - L - R, PH = H - T - B;
+
+/** Steps as one SVG path, broken where a step doesn't start where the last one ended. */
+function stepPath(steps: ChartModel["you"], x: (t: number) => number, y: (p: number) => number): string {
+  let d = "";
+  let lastTo: number | undefined;
+  for (const s of steps) {
+    d += s.from === lastTo ? ` V${y(s.p).toFixed(1)}` : ` M${x(s.from).toFixed(1)} ${y(s.p).toFixed(1)}`;
+    d += ` H${x(s.to).toFixed(1)}`;
+    lastTo = s.to;
+  }
+  return d.trim();
+}
+
+const endWord = (m: ChartModel) =>
+  m.end.kind === "void" ? "Voided" : m.end.kind === "resolved" ? `Resolved ${m.end.result === "yes" ? "YES" : m.end.result === "no" ? "NO" : ""}`.trim() : "";
+
+/** Draw the chart for `model` into `el` (emptied first). Pure DOM; no Obsidian state. */
+export function drawForecastChart(el: HTMLElement, m: ChartModel) {
+  el.empty();
+  el.addClass("fj-fc");
+
+  const legend = el.createDiv({ cls: "fj-fc-legend" });
+  for (const [cls, name] of [["is-you", "You"], ["is-market", "Market"]] as const) {
+    if (cls === "is-market" && !m.market.length && !m.observed) continue;
+    const item = legend.createSpan({ cls: "fj-fc-key" });
+    item.createSpan({ cls: `fj-fc-swatch ${cls}` });
+    item.createSpan({ text: name });
+  }
+  if (m.observed) {
+    const item = legend.createSpan({ cls: "fj-fc-key" });
+    item.createSpan({ cls: "fj-fc-ring" });
+    item.createSpan({ text: "Market at last check" });
+  }
+  legend.createSpan({ cls: "fj-muted fj-fc-note", text: "Each value holds until the next update, as it's scored." });
+
+  const wrap = el.createDiv({ cls: "fj-fc-plot" });
+  const tooltip = wrap.createDiv({ cls: "fj-tooltip" });
+  const x = (t: number) => L + ((t - m.t0) / (m.t1 - m.t0)) * PW;
+  const y = (p: number) => T + (1 - p) * PH;
+
+  const svg = svgEl("svg", {
+    viewBox: `0 0 ${W} ${H}`, class: "fj-svg", role: "img", tabindex: 0,
+    "aria-label": `Your forecast and the market over time, ${m.points.length} update${m.points.length === 1 ? "" : "s"}. Use the arrow keys to step through them; the table below has every value.`,
+  });
+  wrap.appendChild(svg);
+
+  for (const v of [0, 0.25, 0.5, 0.75, 1]) {
+    svgEl("line", { x1: L, x2: L + PW, y1: y(v), y2: y(v), class: "fj-grid" }, svg);
+    svgEl("text", { x: L - 6, y: y(v) + 3.5, class: "fj-axis-label", "text-anchor": "end" }, svg).textContent = `${v * 100}%`;
+  }
+  m.ticks.forEach((tk, i) => {
+    const anchor = i === 0 && x(tk.t) - L < 20 ? "start" : "middle";
+    svgEl("text", { x: x(tk.t), y: H - 8, class: "fj-axis-label", "text-anchor": anchor }, svg).textContent = tk.label;
+  });
+
+  if (m.end.kind !== "now") {
+    svgEl("line", { x1: x(m.end.t), x2: x(m.end.t), y1: T - 2, y2: T + PH, class: "fj-fc-end" }, svg);
+    // Above the plot, so it never sits on a line near 100%.
+    svgEl("text", { x: x(m.end.t), y: T - 6, class: "fj-axis-label", "text-anchor": "end" }, svg).textContent = endWord(m);
+  }
+
+  // Lines under markers; market first so yours sits on top where they meet.
+  if (m.market.length) svgEl("path", { d: stepPath(m.market, x, y), class: "fj-fc-line is-market" }, svg);
+  svgEl("path", { d: stepPath(m.you, x, y), class: "fj-fc-line is-you" }, svg);
+  for (const pt of m.points) {
+    if (pt.market !== undefined) svgEl("circle", { cx: x(pt.t), cy: y(pt.market), r: 4, class: "fj-fc-dot is-market" }, svg);
+  }
+  for (const pt of m.points) svgEl("circle", { cx: x(pt.t), cy: y(pt.you), r: 4, class: "fj-fc-dot is-you" }, svg);
+  if (m.observed) svgEl("circle", { cx: x(m.observed.t), cy: y(m.observed.p), r: 4, class: "fj-fc-dot is-observed" }, svg);
+
+  // Direct labels at the right: your latest, and the market's latest known price.
+  const lastYou = m.you[m.you.length - 1].p;
+  const lastMarket = m.observed?.p ?? m.market[m.market.length - 1]?.p;
+  const labels: { text: string; cls: string; y: number }[] = [{ text: `You ${fmtPct(lastYou)}`, cls: "is-you", y: y(lastYou) }];
+  if (lastMarket !== undefined) labels.push({ text: `Market ${fmtPct(lastMarket)}`, cls: "is-market", y: y(lastMarket) });
+  const ys = spreadLabels(labels.map((l) => l.y), 13, T + 4, T + PH);
+  labels.forEach((l, i) => {
+    svgEl("text", { x: L + PW + 8, y: ys[i] + 4, class: `fj-fc-label ${l.cls}` }, svg).textContent = l.text;
+  });
+
+  // Hover / keyboard: a crosshair that snaps to the nearest update, and one tooltip for both series.
+  const stops: { t: number; you?: number; market?: number; note: string }[] = m.points.map((p, i) => ({
+    t: p.t, you: p.you, market: p.market, note: i === 0 ? "First forecast" : "Update",
+  }));
+  if (m.observed) stops.push({ t: m.observed.t, market: m.observed.p, note: "Market at the last background check" });
+  const cross = svgEl("line", { x1: 0, x2: 0, y1: T, y2: T + PH, class: "fj-fc-cross" }, svg);
+  const hit = svgEl("rect", { x: L, y: T, width: PW, height: PH, class: "fj-hit" }, svg);
+  let active = -1;
+  const show = (i: number) => {
+    active = i;
+    const s = stops[i];
+    cross.setAttribute("x1", String(x(s.t)));
+    cross.setAttribute("x2", String(x(s.t)));
+    cross.addClass("is-visible");
+    tooltip.empty();
+    tooltip.createDiv({ cls: "fj-fc-tip-head", text: `${stamp(s.t)} · ${s.note}` });
+    const row = (cls: string, name: string, v?: number) => {
+      const r = tooltip.createDiv({ cls: "fj-fc-tip-row" });
+      r.createSpan({ cls: `fj-fc-swatch ${cls}` });
+      r.createSpan({ text: `${name} ${fmtPct(v)}` });
+    };
+    // "In force" values: an observation doesn't change your number, and a point without a market price shows a dash.
+    const youNow = s.you ?? m.points[pointAt(m.points, s.t)].you;
+    row("is-you", "You", youNow);
+    if (m.market.length || m.observed) row("is-market", "Market", s.market);
+    const box = svg.getBoundingClientRect(), host = wrap.getBoundingClientRect();
+    const scale = box.width / W;
+    tooltip.setCssStyles({ left: `${box.left - host.left + x(s.t) * scale}px`, top: `${box.top - host.top + T * scale}px` });
+    tooltip.addClass("is-visible");
+  };
+  const hide = () => { active = -1; cross.removeClass("is-visible"); tooltip.removeClass("is-visible"); };
+  const nearest = (clientX: number) => {
+    const box = svg.getBoundingClientRect();
+    const t = m.t0 + (((clientX - box.left) / box.width) * W - L) / PW * (m.t1 - m.t0);
+    let best = 0;
+    stops.forEach((s, i) => { if (Math.abs(s.t - t) < Math.abs(stops[best].t - t)) best = i; });
+    return best;
+  };
+  hit.addEventListener("pointermove", (e) => show(nearest(e.clientX)));
+  hit.addEventListener("pointerleave", hide);
+  svg.addEventListener("blur", hide);
+  svg.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      const dir = e.key === "ArrowRight" ? 1 : -1;
+      show(active < 0 ? (dir > 0 ? 0 : stops.length - 1) : Math.min(stops.length - 1, Math.max(0, active + dir)));
+    } else if (e.key === "Escape") hide();
+  });
+
+  renderTable(el.createEl("details", { cls: "fj-fc-table" }), m.points, m);
+}
+
+function renderTable(details: HTMLElement, points: ChartPoint[], m: ChartModel) {
+  details.createEl("summary", { text: "Table" });
+  const table = details.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
+  const hr = table.createEl("thead").createEl("tr");
+  for (const h of ["When", "You", "Market", "Change"]) hr.createEl("th", { text: h });
+  const tb = table.createEl("tbody");
+  points.forEach((p, i) => {
+    const tr = tb.createEl("tr");
+    tr.createEl("td", { text: stamp(p.t), cls: "fj-num" });
+    tr.createEl("td", { text: fmtPct(p.you, 1), cls: "fj-num" });
+    tr.createEl("td", { text: fmtPct(p.market, 1), cls: "fj-num" });
+    const d = i ? Math.round((p.you - points[i - 1].you) * 1000) / 10 : undefined;
+    tr.createEl("td", { text: d === undefined ? "—" : d === 0 ? "0" : `${d > 0 ? "+" : "−"}${Math.abs(d)} pts`, cls: "fj-num" });
+  });
+  if (m.observed) {
+    const tr = tb.createEl("tr", { cls: "fj-muted" });
+    tr.createEl("td", { text: stamp(m.observed.t), cls: "fj-num" });
+    tr.createEl("td", { text: "—", cls: "fj-num" });
+    tr.createEl("td", { text: fmtPct(m.observed.p, 1), cls: "fj-num" });
+    tr.createEl("td", { text: "last check" });
+  }
+  if (m.end.kind !== "now") {
+    const tr = tb.createEl("tr", { cls: "fj-muted" });
+    tr.createEl("td", { text: stamp(m.end.t), cls: "fj-num" });
+    tr.createEl("td", { text: endWord(m), attr: { colspan: "3" } });
+  }
+}
+
+export interface ChartHost {
+  app: App;
+  observed(): Record<string, Observed>;
+}
+
+/** The forecast a ```forecast-chart block points at: a [[link]] in the block, else the note it's in. */
+export function chartTarget(host: ChartHost, source: string, sourcePath: string): TFile | null {
+  const link = /\[\[([^\]|#]+)/.exec(source)?.[1]?.trim();
+  if (link) return host.app.metadataCache.getFirstLinkpathDest(link, sourcePath);
+  const f = host.app.vault.getAbstractFileByPath(sourcePath);
+  return f instanceof TFile ? f : null;
+}
+
+export class ForecastChartBlock extends MarkdownRenderChild {
+  constructor(el: HTMLElement, private host: ChartHost, private source: string, private sourcePath: string, private changedEvent: string) { super(el); }
+
+  onload() {
+    const rerender = debounce(() => this.render(), 300, true);
+    this.registerEvent(this.host.app.metadataCache.on("changed", (file) => { if (file.path === this.target()?.path) rerender(); }));
+    this.registerEvent(this.host.app.metadataCache.on("resolved", rerender));
+    this.registerEvent(this.host.app.workspace.on(this.changedEvent as "quit", rerender));
+    this.render();
+  }
+
+  private target() { return chartTarget(this.host, this.source, this.sourcePath); }
+
+  private render() {
+    const el = this.containerEl;
+    const file = this.target();
+    const f: Forecast | null = forecastForFile(this.host.app, file);
+    if (!f) {
+      el.empty();
+      el.createDiv({ cls: "fj-muted", text: file ? "◎ Not a forecast note, so there's nothing to chart." : "◎ Forecast chart: linked note not found." });
+      return;
+    }
+    const model = buildChartModel(f, Date.now(), file ? this.host.observed()[file.path] : undefined);
+    if (!model) {
+      el.empty();
+      el.createDiv({ cls: "fj-muted", text: "◎ This forecast has no dated history to chart yet. It will after its next update." });
+      return;
+    }
+    drawForecastChart(el, model);
+  }
+}

@@ -37,6 +37,19 @@ Requires Obsidian 1.8.7 or later. Desktop and mobile.
   (+ table), per-topic breakdown, open forecasts with live market price, resolved list.
   Any note can embed it with a ```` ```forecasts ```` block. Live prices: ```` ```market ```` blocks.
 
+### Forecast chart
+Each forecast note shows a chart of your probability and the market's over time, drawn from its `history`:
+step lines, because each value counts until your next update (exactly how it's scored), with the
+resolution marked and, while open, the market price seen by the latest background check. Hover or use the
+arrow keys for exact values; *Table* lists them all. New notes include it as a ```` ```forecast-chart ````
+block; add one to an older note with **Insert forecast chart**, or chart a forecast from any other note by
+linking it inside the block:
+````
+```forecast-chart
+[[Forecasts/Will the bill pass by June]]
+```
+````
+
 ### Inline forecasts
 
 ![Inline forecasts rendered as live chips in a note](docs/inline.png)
@@ -117,7 +130,8 @@ both numbers.
 
 ## Source map
 - `src/journal/`: `schema.ts` (note format), `history.ts` (history field, migration from Log),
-  `scoring.ts` (Brier, time-weighted, calibration, topics), `attention.ts` (reminder rules), `markets.ts`
+  `scoring.ts` (Brier, time-weighted, calibration, topics), `chart-model.ts` + `forecast-chart.ts`
+  (per-forecast chart), `attention.ts` (reminder rules), `markets.ts`
   (lookup / snapshot / resolution), `store.ts` (create / update / resolve notes), `inline-parse.ts` +
   `inline.ts` (inline chips: Reading view post-processor and Live Preview CodeMirror widget), `modals.ts`,
   `resolver.ts`, `dashboard.ts`.

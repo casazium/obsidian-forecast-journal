@@ -31,6 +31,11 @@ export class FakeApp {
       return { frontmatter: this.frontmatterOf(text) };
     },
     fileToLinktext: (file: TFile, _source: string, omitMd = true) => (omitMd ? file.path.replace(/\.md$/, "") : file.path),
+    /** Exact path, with or without .md, else the first note with that basename. */
+    getFirstLinkpathDest: (link: string) => {
+      const p = [link, `${link}.md`].find((x) => this.files.has(x)) ?? [...this.files.keys()].find((x) => x.replace(/^.*\//, "") === `${link}.md`);
+      return p ? new TFile(p) : null;
+    },
   };
 
   vault = {

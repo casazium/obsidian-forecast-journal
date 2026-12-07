@@ -87,8 +87,11 @@ export async function createForecast(app: App, folder: string, d: NewForecast): 
   const embed = d.market
     ? ["```market", specToString(d.market), ...(d.market.outcome ? [`outcome: ${d.market.outcome}`] : []), "```", ""]
     : [];
+  // The chart fills in as you update; it charts the note it's in.
+  const chart = ["```forecast-chart", "```", ""];
   const body = [
     ...embed,
+    ...chart,
     "## Reasoning",
     d.reasoning?.trim() || "- ",
     "",
