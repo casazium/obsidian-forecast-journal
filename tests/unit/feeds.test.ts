@@ -558,6 +558,12 @@ describe("Polymarket stream", () => {
     g.start();
     await flush();
     assert.deepEqual([g.quote.outcome, g.quote.bid, g.quote.ask, g.quote.last], ["B", undefined, undefined, undefined]);
+    const s3 = slug(); // token ids but no outcome names: the first token, called Yes
+    routes({ [`/markets/slug/${s3}`]: ok({ slug: s3, clobTokenIds: '["t0","t1"]' }) });
+    const h = new PolymarketFeed(s3, undefined, sock);
+    h.start();
+    await flush();
+    assert.deepEqual([h.quote.outcome, h.quote.status], ["Yes", "connecting"]);
     sock.dispose();
   });
 

@@ -102,6 +102,18 @@ describe("scoreOne", () => {
     assert.equal(scoreOne(forecast({ forecast: 0.3 }), "time"), null);
     assert.equal(scoreOne(forecast({ forecast: 0.3, status: "void" }), "time"), null);
   });
+  it("doesn't score a forecast marked resolved without its result (a hand-edited note)", () => {
+    // Reading the note already treats it as open...
+    const yesNo = forecast({ forecast: 0.3, status: "resolved" });
+    const multi = forecast({ options: ["A", "B"], forecast: [0.6, 0.4], status: "resolved" });
+    assert.deepEqual([yesNo.status, yesNo.result, multi.winner], ["open", undefined, undefined]);
+    // ...and scoring refuses it anyway.
+    assert.equal(scoreOne({ ...yesNo, status: "resolved" }, "time"), null);
+    assert.equal(scoreOne({ ...multi, status: "resolved" }, "time"), null);
+    assert.equal(scoreOne({ ...multi, status: "resolved", winner: 0, probs: undefined }, "time"), null);
+    const unknown = forecast({ options: ["A", "B"], forecast: [0.6, 0.4], status: "resolved", result: "C" });
+    assert.equal(scoreOne(unknown, "latest"), null);
+  });
   it("latest mode uses the final pair", () => {
     const s = scoreOne(resolved(0.8, 0.6, "yes"), "latest")!;
     close(s.you, 0.04);
