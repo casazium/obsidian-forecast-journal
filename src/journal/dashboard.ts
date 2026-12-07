@@ -5,13 +5,14 @@ import { AttentionItem, AttentionSettings, Observed, needsAttention } from "./at
 import { InlineHost } from "./inline";
 import { NewForecastModal, ResolveForecastModal, UpdateForecastModal } from "./modals";
 import { ResolverHost, checkAllResolutions } from "./resolver";
-import { CalibrationBin, SPARSE_BIN, ScoringMode, Summary, summarize } from "./scoring";
+import { CHANCE_LOG, CalibrationBin, SPARSE_BIN, ScoringMode, Summary, summarize } from "./scoring";
 import { Forecast, fmtPct, isDue, today } from "./schema";
 import { listForecasts } from "./store";
 
 export interface DashboardHost extends ResolverHost, InlineHost {
   hub: MarketHub;
   scoringMode(): ScoringMode;
+  showLogScore(): boolean;
   attentionSettings(): AttentionSettings;
   observed(): Record<string, Observed>;
   snoozed(): Record<string, string>;
@@ -85,6 +86,9 @@ const svgEl = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<strin
   return e;
 };
 const b3 = (x?: number) => (x === undefined ? "—" : x.toFixed(3));
+/** A skill score as a percentage: 0.123 -> "12%", 0.004 -> "0.4%". */
+const pctSkill = (x: number) => { const v = Math.abs(x) * 100; return `${v < 1 ? v.toFixed(1) : Math.round(v)}%`; };
+const chanceWords = (x: number) => (Math.abs(x) < 0.005 ? "same as" : `${pctSkill(x)} ${x > 0 ? "better than" : "worse than"}`);
 
 /** Time-weighted mean of the market prices recorded with each forecast (undefined if any is missing). */
 function meanMarket(f: Forecast): number | undefined {
@@ -162,6 +166,7 @@ export class ForecastDashboard extends MarkdownRenderChild {
     this.renderHeader(root, s, all);
     this.renderAttentionSection(root);
     this.renderCalibration(root, s);
+    this.renderBreakdown(root, s);
     this.renderTopics(root, s);
     this.renderOpen(root, all);
     this.renderResolved(root, s);
@@ -186,16 +191,27 @@ export class ForecastDashboard extends MarkdownRenderChild {
       t.createDiv({ cls: "fj-tile-value", text: value });
       t.createDiv({ cls: "fj-tile-sub", text: sub });
     };
-    if (s.edge !== undefined) {
-      const better = s.edge > 0, tie = Math.abs(s.edge) < 0.0005;
+    const qs = `${s.h2hN} question${s.h2hN === 1 ? "" : "s"}`;
+    if (s.skillVsMarket !== undefined) {
+      // Skill: how much lower (better) your Brier is than the market's, as a share of the market's.
+      const tie = Math.abs(s.skillVsMarket) < 0.005, better = s.skillVsMarket > 0;
       tile("You vs the market",
-        tie ? "Even" : `${better ? "▲" : "▼"} ${Math.abs(s.edge).toFixed(3)}`,
-        `${tie ? "Same" : better ? "Lower (better)" : "Higher (worse)"} Brier than the market over ${s.h2hN} question${s.h2hN === 1 ? "" : "s"} · won ${s.wins}, lost ${s.losses}`);
+        tie ? "Even" : `${better ? "▲" : "▼"} ${pctSkill(s.skillVsMarket)}`,
+        `${tie ? "About the same Brier as" : better ? "Lower (better) Brier than" : "Higher (worse) Brier than"} the market over ${qs}: ${b3(s.youH2H)} vs ${b3(s.marketH2H)} · won ${s.wins}, lost ${s.losses}`);
+    } else if (s.edge !== undefined) {
+      tile("You vs the market", "—", `The market scored a perfect 0 over ${qs}: nothing to beat`);
     } else {
       tile("You vs the market", "—", "Resolve a forecast that has a market to see this");
     }
     const how = s.mode === "time" ? "each forecast averaged over the time it stood" : "last forecast before resolution";
-    tile("Your Brier score", b3(s.youAll), s.resolved ? `Mean over ${s.resolved} resolved (${how}) · 0 is perfect, 0.25 is always 50%` : "No resolved forecasts yet");
+    const vsChance = s.skillVsChance === undefined ? "" : ` · ${chanceWords(s.skillVsChance)} always saying 50% (0.250)`;
+    tile("Your Brier score", b3(s.youAll), s.resolved ? `Mean over ${s.resolved} resolved (${how}) · 0 is perfect${vsChance}` : "No resolved forecasts yet");
+    if (this.host.showLogScore()) {
+      const vsM = s.logH2H !== undefined ? ` · vs the market: ${b3(s.logH2H)} vs ${b3(s.marketLogH2H)}` : "";
+      tile("Your log score", b3(s.logAll), s.resolved
+        ? `0 is perfect, ${CHANCE_LOG.toFixed(3)} is always 50%; punishes confident misses${vsM}`
+        : "No resolved forecasts yet");
+    }
     const due = all.filter((f) => isDue(f)).length;
     tile("Open", String(s.open), due ? `${due} past their resolve date` : `${s.voided ? `${s.voided} voided · ` : ""}none overdue`);
     if (s.h2hN > 0 && s.h2hN < 20) root.createDiv({ cls: "fj-muted fj-note", text: `Only ${s.h2hN} scored head-to-head: differences this small are mostly luck. Keep going.` });
@@ -206,6 +222,37 @@ export class ForecastDashboard extends MarkdownRenderChild {
     if (!items.length) return;
     root.createEl("h4", { text: `Needs attention (${items.length})` });
     renderAttention(root, this.host, this.sourcePath, items);
+  }
+
+  /** Murphy decomposition: why the Brier score is what it is. */
+  private renderBreakdown(root: HTMLElement, s: Summary) {
+    const b = s.breakdown;
+    if (!b) return;
+    root.createEl("h4", { text: "What's in your Brier score" });
+    const table = root.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table fj-breakdown" });
+    const hr = table.createEl("thead").createEl("tr");
+    for (const h of ["Part", "Score", "Better is", "What it measures"]) hr.createEl("th", { text: h });
+    const tb = table.createEl("tbody");
+    const row = (name: string, v: number, better: string, what: string) => {
+      const tr = tb.createEl("tr");
+      tr.createEl("td", { text: name });
+      tr.createEl("td", { text: b3(v), cls: "fj-num" });
+      tr.createEl("td", { text: better });
+      tr.createEl("td", { text: what, cls: "fj-muted" });
+    };
+    row("Calibration error", b.reliability, "lower", "How far your forecasts are from how often things happened: do your 70%s happen 70% of the time?");
+    row("Discrimination", b.resolution, "higher", "How well your forecasts separate what happens from what doesn't. Saying the same number for everything scores 0.");
+    row("Difficulty", b.uncertainty, "(not yours)", `What always forecasting the base rate would score: ${fmtPct(b.baseRate)} of your questions resolved YES.`);
+    const spread = Math.abs(b.withinBin) >= 0.0005 ? ` ${b.withinBin > 0 ? "+" : "−"} ${b3(Math.abs(b.withinBin))} (forecasts that differ within a 10% bin)` : "";
+    const basis = s.mode === "time" ? " Uses each forecast's time-averaged probability, so it can differ a little from the time-weighted Brier above." : "";
+    root.createDiv({
+      cls: "fj-muted fj-note",
+      text: `Brier = calibration error − discrimination + difficulty: ${b3(b.reliability)} − ${b3(b.resolution)} + ${b3(b.uncertainty)}${spread} = ${b3(b.brier)}.${basis}`,
+    });
+    root.createDiv({
+      cls: "fj-muted fj-note",
+      text: "To improve: fix calibration by moving your numbers toward what actually happens; gain discrimination by going further from 50% when you have real evidence.",
+    });
   }
 
   private renderCalibration(root: HTMLElement, s: Summary) {

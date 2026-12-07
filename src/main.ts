@@ -18,6 +18,7 @@ interface Settings {
   kalshiBaseUrl: string;
   kalshiPollSeconds: number;
   scoringMode: ScoringMode;
+  showLogScore: boolean;
   dueSoonDays: number;
   staleDays: number;
   driftPoints: number;
@@ -30,6 +31,7 @@ const DEFAULTS: Settings = {
   kalshiBaseUrl: "https://api.elections.kalshi.com/trade-api/v2",
   kalshiPollSeconds: 30,
   scoringMode: "time",
+  showLogScore: false,
   dueSoonDays: 7,
   staleDays: 30,
   driftPoints: 10,
@@ -56,6 +58,7 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
   kalshiBase = () => this.settings.kalshiBaseUrl;
   folder = () => this.settings.folder;
   scoringMode = () => this.settings.scoringMode;
+  showLogScore = () => this.settings.showLogScore;
   attentionSettings = (): AttentionSettings => ({
     dueSoonDays: this.settings.dueSoonDays, staleDays: this.settings.staleDays, driftPoints: this.settings.driftPoints,
   });
@@ -265,6 +268,8 @@ class SettingsTab extends PluginSettingTab {
         control: { type: "number", key: "autoCheckHours", min: 0, step: "any", validate: minMsg("autoCheckHours") } },
       { name: "Scoring", desc: "Time-weighted counts every forecast for as long as it stood, so a late correction can't erase an early miss. Latest scores only your final forecast.",
         control: { type: "dropdown", key: "scoringMode", options: { time: "Time-weighted over your history", latest: "Latest forecast only" } } },
+      { name: "Show log score", desc: "Add a log score tile to the dashboard, alongside Brier. It punishes confident misses much harder, as Metaculus does.",
+        control: { type: "toggle", key: "showLogScore" } },
       { type: "group", heading: "Reminders", items: [
         { name: "Due soon (days)", desc: "Flag open forecasts this many days before their resolve date.",
           control: { type: "number", key: "dueSoonDays", min: 0, validate: minMsg("dueSoonDays") } },
@@ -323,6 +328,10 @@ class SettingsTab extends PluginSettingTab {
         .setValue(this.plugin.settings.scoringMode).onChange(async (v) => {
           this.plugin.settings.scoringMode = v as ScoringMode; await this.plugin.saveSettings();
         }));
+    new Setting(containerEl).setName("Show log score").setDesc("Add a log score tile to the dashboard, alongside Brier. It punishes confident misses much harder, as Metaculus does.")
+      .addToggle((t) => t.setValue(this.plugin.settings.showLogScore).onChange(async (v) => {
+        this.plugin.settings.showLogScore = v; await this.plugin.saveSettings();
+      }));
 
     new Setting(containerEl).setName("Reminders").setHeading();
     const num = (name: string, desc: string, key: "dueSoonDays" | "staleDays" | "driftPoints", min: number) =>

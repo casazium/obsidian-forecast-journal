@@ -3,6 +3,30 @@ import { Forecast } from "./schema";
 /** Brier score: (p - outcome)^2. 0 is perfect, 0.25 is a coin flip at 50%, lower is better. */
 export const brier = (p: number, yes: boolean) => (p - (yes ? 1 : 0)) ** 2;
 
+/** Probabilities are clamped to this range for the log score, so one 0% or 100% miss can't score infinity. */
+export const LOG_CLAMP = 0.01;
+
+/**
+ * Log score as a loss: -ln(probability you gave to what happened). 0 is perfect, ln 2 ≈ 0.693 is
+ * always saying 50%, lower is better. Clamped to [1%, 99%], so the worst possible is about 4.6.
+ */
+export const logLoss = (p: number, yes: boolean) => {
+  const q = Math.min(1 - LOG_CLAMP, Math.max(LOG_CLAMP, p));
+  return -Math.log(yes ? q : 1 - q);
+};
+
+/** Brier score of always saying 50%. */
+export const CHANCE_BRIER = 0.25;
+/** Log loss of always saying 50%. */
+export const CHANCE_LOG = Math.LN2;
+
+/**
+ * Skill score: 1 - yours / reference. +0.2 means 20% lower (better) than the reference, 0 the same,
+ * negative worse. Undefined when the reference is a perfect 0 (no room to beat it).
+ */
+export const skill = (yours: number | undefined, reference: number | undefined): number | undefined =>
+  yours === undefined || reference === undefined || reference <= 0 ? undefined : 1 - yours / reference;
+
 export type ScoringMode = "time" | "latest";
 
 export interface TimeWeighted {
@@ -10,6 +34,9 @@ export interface TimeWeighted {
   you: number;
   /** Same intervals for the market price you recorded alongside; undefined if any point lacks one. */
   market?: number;
+  /** Time-weighted mean log loss for you, and for the market on the same intervals. */
+  logYou: number;
+  logMarket?: number;
   /** Time-weighted mean of your probability (used for calibration in "time" mode). */
   meanP: number;
   /** How many forecast points contributed. */
@@ -34,6 +61,8 @@ export function timeWeighted(f: Forecast, yes: boolean): TimeWeighted {
   return {
     you: sum((i) => brier(h[i].p, yes)),
     market: allMarket ? sum((i) => brier(h[i].m!, yes)) : undefined,
+    logYou: sum((i) => logLoss(h[i].p, yes)),
+    logMarket: allMarket ? sum((i) => logLoss(h[i].m!, yes)) : undefined,
     meanP: sum((i) => h[i].p),
     points: h.length,
   };
@@ -45,9 +74,12 @@ export interface ScoredForecast {
   /** Score under the active mode. */
   you: number;
   market?: number;
+  /** Log loss under the active mode. */
+  logYou: number;
+  logMarket?: number;
   /** Probability used for calibration under the active mode. */
   p: number;
-  latest: { you: number; market?: number };
+  latest: { you: number; market?: number; logYou: number; logMarket?: number };
   time: TimeWeighted;
 }
 
@@ -87,6 +119,44 @@ export interface TopicRow {
   market?: number;
 }
 
+/**
+ * Murphy's decomposition of the Brier score of your calibration probabilities (the latest, or the
+ * time-weighted mean, per the scoring mode), over the calibration bins:
+ *
+ *   Brier ≈ reliability − resolution + uncertainty
+ *
+ * - reliability (calibration error, lower is better): how far each bin's average forecast is from how
+ *   often those things happened;
+ * - resolution (discrimination, higher is better): how far each bin's hit rate is from the overall
+ *   base rate, i.e. how well you separate what happens from what doesn't;
+ * - uncertainty (difficulty): base rate × (1 − base rate), the Brier of always forecasting the base rate.
+ *
+ * Exact when every forecast in a bin is the same number; otherwise off by the spread within bins,
+ * which is reported as `withinBin` so the parts add up to `brier`.
+ */
+export interface Breakdown {
+  n: number;
+  baseRate: number;
+  reliability: number;
+  resolution: number;
+  uncertainty: number;
+  /** Mean Brier of the calibration probabilities (not time-weighted). */
+  brier: number;
+  /** brier − (reliability − resolution + uncertainty): the within-bin spread term. */
+  withinBin: number;
+}
+
+export function breakdown(scored: ScoredForecast[], bins: CalibrationBin[]): Breakdown | undefined {
+  const n = scored.length;
+  if (!n) return undefined;
+  const baseRate = scored.filter((s) => s.yes).length / n;
+  const reliability = bins.reduce((a, b) => a + b.n * (b.meanForecast - b.hitRate) ** 2, 0) / n;
+  const resolution = bins.reduce((a, b) => a + b.n * (b.hitRate - baseRate) ** 2, 0) / n;
+  const uncertainty = baseRate * (1 - baseRate);
+  const brierP = scored.reduce((a, s) => a + brier(s.p, s.yes), 0) / n;
+  return { n, baseRate, reliability, resolution, uncertainty, brier: brierP, withinBin: brierP - (reliability - resolution + uncertainty) };
+}
+
 export interface Summary {
   mode: ScoringMode;
   open: number;
@@ -98,6 +168,15 @@ export interface Summary {
   marketH2H?: number;
   /** marketH2H - youH2H: positive means you beat the market. */
   edge?: number;
+  /** 1 − youH2H / marketH2H: positive means you beat the market (Brier). */
+  skillVsMarket?: number;
+  /** 1 − youAll / 0.25: positive means better than always saying 50% (Brier). */
+  skillVsChance?: number;
+  /** Mean log loss, over all resolved and head-to-head. */
+  logAll?: number;
+  logH2H?: number;
+  marketLogH2H?: number;
+  breakdown?: Breakdown;
   wins: number;
   losses: number;
   bins: CalibrationBin[];
@@ -110,9 +189,15 @@ const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.l
 export function scoreOne(f: Forecast, mode: ScoringMode): ScoredForecast | null {
   if (f.status !== "resolved" || !f.result) return null;
   const yes = f.result === "yes";
-  const latest = { you: brier(f.forecast, yes), market: f.marketP !== undefined ? brier(f.marketP, yes) : undefined };
+  const m = f.marketP;
+  const latest = {
+    you: brier(f.forecast, yes), market: m !== undefined ? brier(m, yes) : undefined,
+    logYou: logLoss(f.forecast, yes), logMarket: m !== undefined ? logLoss(m, yes) : undefined,
+  };
   const time = timeWeighted(f, yes);
-  const active = mode === "time" ? { you: time.you, market: time.market, p: time.meanP } : { ...latest, p: f.forecast };
+  const active = mode === "time"
+    ? { you: time.you, market: time.market, logYou: time.logYou, logMarket: time.logMarket, p: time.meanP }
+    : { ...latest, p: f.forecast };
   return { f, yes, latest, time, ...active };
 }
 
@@ -143,16 +228,23 @@ export function summarize(all: Forecast[], mode: ScoringMode = "time", binCount 
     return { topic, n: ss.length, you: mean(ss.map((s) => s.you))!, vsMarketN: h.length, youVsMarket: mean(h.map((s) => s.you)), market: mean(h.map((s) => s.market!)) };
   }).sort((a, b) => b.n - a.n || a.topic.localeCompare(b.topic));
 
+  const youAll = mean(scored.map((s) => s.you));
   return {
     mode,
     open: all.filter((f) => f.status === "open").length,
     resolved: scored.length,
     voided: all.filter((f) => f.status === "void").length,
-    youAll: mean(scored.map((s) => s.you)),
+    youAll,
     h2hN: h2h.length,
     youH2H,
     marketH2H,
     edge: youH2H !== undefined && marketH2H !== undefined ? marketH2H - youH2H : undefined,
+    skillVsMarket: skill(youH2H, marketH2H),
+    skillVsChance: skill(youAll, CHANCE_BRIER),
+    logAll: mean(scored.map((s) => s.logYou)),
+    logH2H: mean(h2h.map((s) => s.logYou)),
+    marketLogH2H: mean(h2h.map((s) => s.logMarket!)),
+    breakdown: breakdown(scored, bins),
     wins: h2h.filter((s) => s.you < s.market! - EPS).length,
     losses: h2h.filter((s) => s.you > s.market! + EPS).length,
     bins,

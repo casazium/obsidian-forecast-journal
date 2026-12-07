@@ -117,6 +117,20 @@ for its true hit rate, so with a handful of forecasts you can see how much is st
 the diagonal is consistent with good calibration). Buckets with fewer than 5 forecasts are faded. The `## Review` section written on resolution shows
 both numbers.
 
+**Skill scores.** "You vs the market" shows a skill score, `1 − your Brier / market Brier` over the
+questions where both were scored: ▲ 17% means your Brier is 17% lower than the market's. The Brier tile
+says the same against always saying 50% (Brier 0.25).
+
+**What's in your Brier score.** The dashboard splits your Brier into the Murphy decomposition:
+*calibration error* (lower is better: do your 70%s happen 70% of the time?), *discrimination* (higher is
+better: how well your forecasts separate what happens from what doesn't) and *difficulty* (the base rate's
+own Brier, not under your control), with `Brier = calibration error − discrimination + difficulty`, plus a
+small term for forecasts that differ within a 10% bucket.
+
+**Log score (optional).** Turn on *Show log score* in settings for `−ln(probability you gave the outcome)`,
+with probabilities clamped to 1–99% (0 perfect, 0.693 = always 50%). It punishes confident misses far
+harder than Brier, and is shown against the market's when both were scored.
+
 ## Network use (disclosure)
 - **Kalshi**: `GET {base}/markets/{ticker}` (public REST). Live embeds poll every 30s (configurable).
 - **Polymarket**: `gamma-api.polymarket.com` (market lookup; resolution via `?slug=…&closed=true`, which is
@@ -130,7 +144,7 @@ both numbers.
 
 ## Source map
 - `src/journal/`: `schema.ts` (note format), `history.ts` (history field, migration from Log),
-  `scoring.ts` (Brier, time-weighted, calibration, topics), `chart-model.ts` + `forecast-chart.ts`
+  `scoring.ts` (Brier, log score, skill, time-weighted, calibration, decomposition, topics), `chart-model.ts` + `forecast-chart.ts`
   (per-forecast chart), `attention.ts` (reminder rules), `markets.ts`
   (lookup / snapshot / resolution), `store.ts` (create / update / resolve notes), `inline-parse.ts` +
   `inline.ts` (inline chips: Reading view post-processor and Live Preview CodeMirror widget), `modals.ts`,

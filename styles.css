@@ -52,6 +52,7 @@
 .fj-tile-label { color: var(--text-muted); font-size: var(--font-ui-smaller); text-transform: uppercase; letter-spacing: 0.04em; }
 .fj-tile-value { font-size: 1.8em; font-weight: var(--font-bold); font-variant-numeric: tabular-nums; color: var(--text-normal); margin: var(--size-4-1) 0; }
 .fj-tile-sub { color: var(--text-muted); font-size: var(--font-ui-smaller); }
+.fj-breakdown td:nth-child(4) { min-width: 18em; }
 .fj-note { margin-top: var(--size-4-2); font-size: var(--font-ui-smaller); }
 
 .fj-table-scroll { overflow-x: auto; max-width: 100%; }

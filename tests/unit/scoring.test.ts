@@ -1,7 +1,7 @@
 import { forecast } from "../helpers";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { SPARSE_BIN, brier, scoreOne, summarize, timeWeighted, wilson } from "../../src/journal/scoring";
+import { CHANCE_BRIER, CHANCE_LOG, LOG_CLAMP, SPARSE_BIN, breakdown, brier, logLoss, scoreOne, skill, summarize, timeWeighted, wilson } from "../../src/journal/scoring";
 
 const close = (got: number | undefined, want: number, eps = 1e-9) =>
   assert.ok(got !== undefined && Math.abs(got - want) < eps, `got ${got}, want ${want}`);
@@ -185,4 +185,149 @@ describe("summarize", () => {
     close(r.youAll!, 0.21);
     assert.ok(r.bins[0].ciHi - r.bins[0].ciLo < 0.06);
   });
+});
+
+describe("logLoss", () => {
+  it("is 0 for certainty that came true and ln 2 at 50%", () => {
+    close(logLoss(0.5, true), Math.LN2);
+    close(logLoss(0.5, false), CHANCE_LOG);
+    close(logLoss(0.99, true), -Math.log(0.99));
+  });
+  it("scores the probability given to what happened", () => {
+    close(logLoss(0.8, true), -Math.log(0.8));
+    close(logLoss(0.8, false), -Math.log(0.2));
+    close(logLoss(0.3, false), logLoss(0.7, true));
+  });
+  it("clamps so 0% and 100% misses stay finite", () => {
+    close(logLoss(1, false), -Math.log(LOG_CLAMP));
+    close(logLoss(0, true), -Math.log(LOG_CLAMP));
+    close(logLoss(1, true), -Math.log(1 - LOG_CLAMP));
+    close(logLoss(0.001, true), logLoss(0.01, true));
+    assert.ok(Number.isFinite(logLoss(0, true)) && logLoss(0, true) < 4.61);
+  });
+  it("punishes confident misses more than Brier does", () => {
+    // 95% wrong vs 70% wrong: log loss grows much faster.
+    assert.ok(logLoss(0.95, false) / logLoss(0.7, false) > brier(0.95, false) / brier(0.7, false));
+  });
+});
+
+describe("skill", () => {
+  it("is 1 − yours / reference", () => {
+    close(skill(0.2, 0.25)!, 0.2);
+    close(skill(0.25, 0.25)!, 0);
+    close(skill(0.3, 0.2)!, -0.5);
+    close(skill(0, 0.1)!, 1);
+  });
+  it("is undefined without both numbers or against a perfect reference", () => {
+    assert.equal(skill(undefined, 0.2), undefined);
+    assert.equal(skill(0.2, undefined), undefined);
+    assert.equal(skill(0.2, 0), undefined);
+    assert.equal(skill(0, 0), undefined);
+  });
+});
+
+describe("time-weighted log loss", () => {
+  it("weights log loss over the same intervals as Brier, for you and the market", () => {
+    const f = forecast({
+      forecast: 0.9, result: "yes", resolved_at: "2026-12-05 10:00",
+      history: ["2026-12-01 10:00 · me 50% · mkt 60%", "2026-12-02 10:00 · me 90% · mkt 80%"],
+    });
+    const r = timeWeighted(f, true);
+    close(r.logYou, (1 * -Math.log(0.5) + 3 * -Math.log(0.9)) / 4);
+    close(r.logMarket!, (1 * -Math.log(0.6) + 3 * -Math.log(0.8)) / 4);
+  });
+  it("has no market log loss unless every point has a price", () => {
+    const f = forecast({ forecast: 0.9, result: "yes", resolved_at: "2026-12-05 10:00", history: ["2026-12-01 10:00 · me 50%", "2026-12-02 10:00 · me 90% · mkt 80%"] });
+    assert.equal(timeWeighted(f, true).logMarket, undefined);
+  });
+  it("scoreOne picks log loss by mode", () => {
+    const f = forecast({ forecast: 0.9, market_p: 0.8, result: "yes", resolved_at: "2026-12-05 10:00", history: ["2026-12-01 10:00 · me 50% · mkt 60%", "2026-12-02 10:00 · me 90% · mkt 80%"] });
+    close(scoreOne(f, "latest")!.logYou, -Math.log(0.9));
+    close(scoreOne(f, "latest")!.logMarket!, -Math.log(0.8));
+    close(scoreOne(f, "time")!.logYou, timeWeighted(f, true).logYou);
+    assert.equal(scoreOne(resolved(0.9, undefined, "yes"), "latest")!.logMarket, undefined);
+  });
+});
+
+describe("summary skill and log scores", () => {
+  const set = [resolved(0.8, 0.6, "yes"), resolved(0.2, 0.4, "no"), resolved(0.7, 0.9, "no"), resolved(0.5, undefined, "yes")];
+  const s = summarize(set, "latest");
+  it("skill vs the market is relative to the head-to-head Brier", () => close(s.skillVsMarket!, 1 - s.youH2H! / s.marketH2H!));
+  it("skill vs chance compares your overall Brier with always saying 50%", () => close(s.skillVsChance!, 1 - s.youAll! / CHANCE_BRIER));
+  it("averages log loss overall and head-to-head", () => {
+    close(s.logAll!, (-Math.log(0.8) - Math.log(0.8) - Math.log(0.3) - Math.log(0.5)) / 4);
+    close(s.logH2H!, (-Math.log(0.8) - Math.log(0.8) - Math.log(0.3)) / 3);
+    close(s.marketLogH2H!, (-Math.log(0.6) - Math.log(0.6) - Math.log(0.1)) / 3);
+  });
+  it("leaves them out when there's nothing to compare", () => {
+    const e = summarize([forecast({ forecast: 0.3 })]);
+    assert.deepEqual([e.skillVsMarket, e.skillVsChance, e.logAll, e.logH2H, e.marketLogH2H, e.breakdown], [undefined, undefined, undefined, undefined, undefined, undefined]);
+    const noMarket = summarize([resolved(0.7, undefined, "yes")], "latest");
+    assert.equal(noMarket.skillVsMarket, undefined);
+    assert.ok(noMarket.skillVsChance! > 0);
+  });
+  it("a perfect market leaves skill vs market undefined", () =>
+    assert.equal(summarize([resolved(0.7, 1, "yes")], "latest").skillVsMarket, undefined));
+  it("worse than chance is negative", () => assert.ok(summarize([resolved(0.9, undefined, "no")], "latest").skillVsChance! < 0));
+});
+
+describe("Brier breakdown (Murphy)", () => {
+  const parts = (b: NonNullable<ReturnType<typeof breakdown>>) => b.reliability - b.resolution + b.uncertainty + b.withinBin;
+
+  it("adds up exactly when each bin holds one forecast value", () => {
+    // 70% four times (3 happened) and 20% five times (1 happened).
+    const set = [
+      ...[true, true, true, false].map((y) => resolved(0.7, undefined, y ? "yes" : "no")),
+      ...[true, false, false, false, false].map((y) => resolved(0.2, undefined, y ? "yes" : "no")),
+    ];
+    const s = summarize(set, "latest");
+    const b = s.breakdown!;
+    const base = 4 / 9;
+    close(b.baseRate, base);
+    close(b.uncertainty, base * (1 - base));
+    close(b.reliability, (4 * (0.7 - 0.75) ** 2 + 5 * (0.2 - 0.2) ** 2) / 9);
+    close(b.resolution, (4 * (0.75 - base) ** 2 + 5 * (0.2 - base) ** 2) / 9);
+    close(b.withinBin, 0);
+    close(b.brier, s.youAll!);
+    close(parts(b), b.brier);
+    assert.equal(b.n, 9);
+  });
+
+  it("reports the within-bin spread so the parts always add up", () => {
+    const set = [resolved(0.71, undefined, "yes"), resolved(0.79, undefined, "no"), resolved(0.15, undefined, "no"), resolved(0.05, undefined, "yes")];
+    const b = summarize(set, "latest").breakdown!;
+    assert.ok(Math.abs(b.withinBin) > 0);
+    close(parts(b), b.brier);
+  });
+
+  it("is perfect calibration with no discrimination when you always say the base rate", () => {
+    const set = [...Array(5)].map((_, i) => resolved(0.4, undefined, i < 2 ? "yes" : "no"));
+    const b = summarize(set, "latest").breakdown!;
+    close(b.reliability, 0);
+    close(b.resolution, 0);
+    close(b.brier, b.uncertainty);
+  });
+
+  it("is full discrimination when you're always right", () => {
+    const b = summarize([resolved(1, undefined, "yes"), resolved(0, undefined, "no")], "latest").breakdown!;
+    close(b.brier, 0);
+    close(b.reliability, 0);
+    close(b.resolution, b.uncertainty);
+    close(b.uncertainty, 0.25);
+  });
+
+  it("has no difficulty when everything resolved the same way", () => {
+    const b = summarize([resolved(0.6, undefined, "yes"), resolved(0.9, undefined, "yes")], "latest").breakdown!;
+    close(b.uncertainty, 0);
+    close(b.resolution, 0);
+    close(parts(b), b.brier);
+  });
+
+  it("uses the time-weighted mean probability in time mode", () => {
+    const f = forecast({ forecast: 0.9, result: "yes", resolved_at: "2026-12-05 10:00", history: ["2026-12-01 10:00 · me 50%", "2026-12-02 10:00 · me 90%"] });
+    const b = summarize([f], "time").breakdown!;
+    close(b.brier, (0.8 - 1) ** 2); // mean p = 0.8, not the time-weighted Brier of 0.07
+  });
+
+  it("is undefined with nothing resolved", () => assert.equal(breakdown([], []), undefined));
 });
