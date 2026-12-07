@@ -268,8 +268,9 @@ async function polymarketEvent(slug: string): Promise<MarketEvent> {
     e = await getJson<GammaEvent | null>(`${GAMMA}/events/slug/${encodeURIComponent(parent)}`);
     if (!e?.slug) throw new Error(`Polymarket event "${parent}" not found`);
   }
+  // Leave out archived markets and placeholders (inactive and not closed: nobody can trade them).
   const answers: EventAnswer[] = (e.markets ?? [])
-    .filter((m) => typeof m?.slug === "string" && m.slug && !m.archived)
+    .filter((m) => typeof m?.slug === "string" && m.slug && !m.archived && !(m.active === false && !m.closed))
     .map((m) => {
       const state = gammaState(m);
       return { id: m.slug!, name: (m.groupItemTitle ?? "").trim() || m.question || m.slug!, state, p: state === "yes" ? 1 : state === "no" ? 0 : state === "void" ? undefined : gammaYesPrice(m) };

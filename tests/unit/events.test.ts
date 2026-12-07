@@ -415,6 +415,10 @@ describe("lookupEvent: Polymarket", () => {
         gMkt("f", { closed: true, outcomePrices: '["0.5","0.5"]' }),
         gMkt("g", { closed: true, outcomePrices: '["0.6","0.4"]' }),
         gMkt("h", { archived: true }),
+        gMkt("p", { active: false, closed: false, outcomePrices: undefined, bestBid: "0", bestAsk: "1" }),
+        gMkt("q", { active: false }),
+        gMkt("s", { active: false, closed: true, outcomePrices: '["0","1"]' }),
+        gMkt("t", { active: true }),
         gMkt("i", { groupItemTitle: "" }),
         gMkt("j", { groupItemTitle: "", question: undefined }),
         { slug: "" }, null,
@@ -424,12 +428,34 @@ describe("lookupEvent: Polymarket", () => {
     assert.deepEqual([e.spec, e.title, e.exclusive, e.endDate, e.url], [{ provider: "polymarket", id: "pm-event" }, "Who will win?", true, "2027-06-30", "https://polymarket.com/event/pm-event"]);
     assert.deepEqual(e.answers.map((x) => [x.id, x.name, x.state]), [
       ["a", "A", "open"], ["b", "B", "open"], ["c", "C", "open"], ["d", "D", "yes"], ["e", "E", "no"], ["f", "F", "void"], ["g", "G", "open"],
-      ["i", "Will i win?", "open"], ["j", "j", "open"],
+      ["s", "S", "no"], ["t", "T", "open"], ["i", "Will i win?", "open"], ["j", "j", "open"],
     ]);
     close(e.answers[0].p, 0.42);
     close(e.answers[1].p, 0.25);
     close(e.answers[2].p, 0.3);
     assert.deepEqual(e.answers.slice(3, 6).map((x) => x.p), [1, 0, undefined]);
+  });
+  it("settles even while placeholder answers stay listed, inactive and open", async () => {
+    routes({ "/events/slug/pm-event": ok(gEvent([
+      gMkt("a", { closed: true, outcomePrices: '["0","1"]' }),
+      gMkt("b", { closed: true, outcomePrices: '["1","0"]' }),
+      gMkt("person-p", { active: false, outcomePrices: null }),
+      gMkt("other", { active: false, groupItemTitle: "Other", outcomePrices: null }),
+    ])) });
+    const e = await lookupEvent(P, KB);
+    assert.deepEqual(e.answers.map((x) => x.id), ["a", "b"]);
+    assert.deepEqual(eventResolution(e, ["a", "b"]), { winner: 1 });
+    assert.equal(eventProblem(e), "This event has fewer than two answers still trading.");
+  });
+  it("doesn't count placeholders as answers trading, or offer them", async () => {
+    routes({ "/events/slug/pm-event": ok(gEvent([
+      gMkt("a", { bestBid: "0.5", bestAsk: "0.52" }), gMkt("b", { bestBid: "0.3", bestAsk: "0.32" }),
+      gMkt("person-p", { active: false, outcomePrices: null, bestBid: "0", bestAsk: "1" }),
+    ])) });
+    const e = await lookupEvent(P, KB);
+    assert.equal(eventProblem(e), undefined);
+    assert.deepEqual(answerChoices(e).map((x) => x.id), ["a", "b"]);
+    assert.deepEqual(eventOptions(e, ["a", "b"]), { options: ["A", "B"], optionMarkets: ["a", "b"] });
   });
   it("names an answer by its question, or slug, when it has no answer title", async () => {
     routes({ "/events/slug/": ok(gEvent([{ slug: "q", question: "Will Q win?", outcomePrices: '["0.2","0.8"]' }, { slug: "r" }])) });

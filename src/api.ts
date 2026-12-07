@@ -43,6 +43,11 @@ export interface GammaMarket {
   /** In an event: the answer this market is for ("Spain"). */
   groupItemTitle?: string;
   archived?: boolean;
+  /**
+   * False for placeholder answers Polymarket lists before they're needed ("Person P", "Other"): no price,
+   * no trading. Settled markets can also be inactive, but they're closed.
+   */
+  active?: boolean;
 }
 export interface GammaEvent {
   slug?: string;

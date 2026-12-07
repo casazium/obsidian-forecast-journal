@@ -4,7 +4,8 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { checkMarket, checkResolution, lookup } from "../src/journal/markets";
+import { checkMarket, checkResolution, lookup, lookupEvent } from "../src/journal/markets";
+import { eventProblem, eventResolution } from "../src/journal/events";
 import { fetchDescription, fetchQuestion, marketBefore } from "../src/journal/practice";
 
 const KB = "https://api.elections.kalshi.com/trade-api/v2";
@@ -96,6 +97,45 @@ describe("live market APIs", { timeout: 120_000 }, () => {
     }
     try { await lookup({ provider: "manifold", id: "definitely-not-a-real-question-xyz" }, KB); eq("nonexistent manifold rejected", false, true); }
     catch (e) { eq("nonexistent manifold rejected", /not found/.test((e as Error).message), true); }
+  });
+  it("events behind multiple-choice forecasts: answers, prices, placeholders, settlement", async () => {
+    console.log("— live: events");
+    // Polymarket: an open exclusive event with many answers; placeholders (inactive, unpriced) are left out.
+    const open = (await fetch("https://gamma-api.polymarket.com/events?closed=false&active=true&limit=50&order=volume24hr&ascending=false").then((r) => r.json()) as any[])
+      .find((e) => e.negRisk && (e.markets?.length ?? 0) >= 5);
+    if (open) {
+      const e = await lookupEvent({ provider: "polymarket", id: open.slug }, KB);
+      const raw = (open.markets as any[]).filter((m) => !m.archived);
+      const placeholders = raw.filter((m) => m.active === false && !m.closed).length;
+      console.log("  ", open.slug, e.answers.length, "answers,", placeholders, "placeholders left out");
+      eq("placeholders left out", e.answers.length, raw.length - placeholders);
+      eq("exclusive", e.exclusive, true);
+      eq("every open answer has a price", e.answers.filter((a) => a.state === "open" && a.p === undefined).map((a) => a.id), []);
+      eq("can back a forecast", eventProblem(e), undefined);
+    } else console.log("   (no open Polymarket event found; skipped)");
+    // An event known to list placeholders ("Person P"… "Other", inactive): none of them are offered.
+    const fr = await fetch("https://gamma-api.polymarket.com/events/slug/next-french-presidential-election").then((r) => r.json()).catch(() => null);
+    if (fr?.markets && !fr.closed) {
+      const e = await lookupEvent({ provider: "polymarket", id: "next-french-presidential-election" }, KB);
+      const placeholders = (fr.markets as any[]).filter((m) => m.active === false && !m.closed && !m.archived).length;
+      console.log("   next-french-presidential-election", fr.markets.length, "markets ->", e.answers.length, "answers;", placeholders, "placeholders");
+      eq("French election: no placeholder offered", e.answers.some((a) => /^Person [A-Z]+$/.test(a.name)), false);
+      eq("French election: open answers priced", e.answers.filter((a) => a.state === "open" && a.p === undefined).length, 0);
+    }
+    // Polymarket: a settled event resolves to its winner.
+    const dem = await lookupEvent({ provider: "polymarket", id: "democratic-nominee-2024" }, KB);
+    const harris = "will-kamala-harris-win-the-2024-democratic-presidential-nomination";
+    eq("settled Polymarket event", eventResolution(dem, ["will-joe-biden-win-the-2024-democratic-presidential-nomination", harris, ""]), { winner: 1 });
+    eq("winner not picked -> Other", eventResolution(dem, ["will-joe-biden-win-the-2024-democratic-presidential-nomination", ""]), { winner: 1 });
+    // Kalshi: an open exclusive event with several markets.
+    const kev = (await fetch(`${KB}/events?status=open&limit=200&with_nested_markets=true`).then((r) => r.json())).events
+      .find((e: any) => e.mutually_exclusive && (e.markets?.length ?? 0) >= 3);
+    if (kev) {
+      const e = await lookupEvent({ provider: "kalshi", id: kev.event_ticker }, KB);
+      console.log("  ", kev.event_ticker, e.answers.length, "answers");
+      eq("Kalshi exclusive", e.exclusive, true);
+      eq("Kalshi answers", e.answers.length >= 3, true);
+    } else console.log("   (no open exclusive Kalshi event; skipped)");
   });
   it("kalshi.com page links: an event ticker resolves to its market, or lists them", async () => {
     console.log("— live: Kalshi events");
