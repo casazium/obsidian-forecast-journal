@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.2
+
+Better on phones:
+- The dashboard's open and resolved lists, and the parts of your Brier score, show as cards instead of
+  a squeezed table you had to scroll sideways.
+- A forecast's chart uses a narrower layout on phones, so its labels stay readable, and tapping it shows
+  the values at that point (dragging sideways scrubs through them).
+- Tapping a dot in the calibration chart shows its details.
+- Bigger buttons in the Needs attention list, the dashboard lists and inline forecasts, and a full-width
+  Reasoning box in New forecast.
+
 ## 0.2.1
 
 - Fixes a promise-handling warning from the community directory's review (in the multiple-choice Resolve
