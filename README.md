@@ -31,10 +31,14 @@ Requires Obsidian 1.8.7 or later. Desktop and mobile.
 - **Update this forecast**: new probability + what changed; re-reads the market so the pair stays simultaneous.
   Appends to the note's `## Log`.
 - **Resolve this forecast**: uses the market's result if it has settled; otherwise Yes / No / Void manually.
+- **Exclude this forecast from stats** / **Include this forecast in stats again**: for a question you
+  later find was ambiguous, a test entry, or one you'd rather not count. Sets `exclude_from_stats: true`
+  and logs it. Excluded forecasts still show in the open list (marked "not scored") so they get resolved,
+  but count in no score, calibration bucket or breakdown; the dashboard says how many are left out.
 - Resolutions are also checked automatically ~10s after startup and every 6h (configurable).
   On resolution the note gets a `## Review` section with both Brier scores.
 - **Open forecast dashboard** (or the target ribbon icon): you-vs-market edge, your Brier, calibration chart
-  (+ table), per-topic breakdown, open forecasts with live market price, resolved list.
+  (+ table), per-topic and time-to-resolution breakdowns, open forecasts with live market price, resolved list.
   Any note can embed it with a ```` ```forecasts ```` block. Live prices: ```` ```market ```` blocks.
 
 ### Forecast chart
@@ -96,6 +100,7 @@ resolved: 2027-04-20
 resolution_source: polymarket  # kalshi | polymarket | manual
 resolved_at: 2027-04-20 09:15
 origin: "[[Daily/2026-12-06]]"   # inline forecasts: the note it was written in
+exclude_from_stats: true       # optional: leave out of every score
 history:                       # every forecast you committed, with the market price at that moment
   - "2026-12-06 11:04 · me 33% · mkt 41.05%"
   - "2026-12-09 08:30 · me 30% · mkt 44%"
@@ -127,6 +132,14 @@ better: how well your forecasts separate what happens from what doesn't) and *di
 own Brier, not under your control), with `Brier = calibration error − discrimination + difficulty`, plus a
 small term for forecasts that differ within a 10% bucket.
 
+**By time to resolution.** A table splits your Brier and the market's by how far from resolution each
+forecast stood: under a week, 1–4 weeks, 1–3 months, 3–12 months, over a year (counted back from when it
+actually resolved). In time-weighted mode each forecast's life is cut at those edges, so one made four
+months out and updated weekly counts in four rows, each scored on what you said at that distance. In
+latest mode only your last forecast counts, in the row for when you made it. Far-out questions are
+usually harder, so compare yourself with the market within a row rather than across rows. Forecasts
+with no dates aren't in this table.
+
 **Log score (optional).** Turn on *Show log score* in settings for `−ln(probability you gave the outcome)`,
 with probabilities clamped to 1–99% (0 perfect, 0.693 = always 50%). It punishes confident misses far
 harder than Brier, and is shown against the market's when both were scored.
@@ -144,7 +157,7 @@ harder than Brier, and is shown against the market's when both were scored.
 
 ## Source map
 - `src/journal/`: `schema.ts` (note format), `history.ts` (history field, migration from Log),
-  `scoring.ts` (Brier, log score, skill, time-weighted, calibration, decomposition, topics), `chart-model.ts` + `forecast-chart.ts`
+  `scoring.ts` (Brier, log score, skill, time-weighted, calibration, decomposition, topics, horizons, exclusions), `chart-model.ts` + `forecast-chart.ts`
   (per-forecast chart), `attention.ts` (reminder rules), `markets.ts`
   (lookup / snapshot / resolution), `store.ts` (create / update / resolve notes), `inline-parse.ts` +
   `inline.ts` (inline chips: Reading view post-processor and Live Preview CodeMirror widget), `modals.ts`,

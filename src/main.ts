@@ -9,7 +9,7 @@ import { NewForecastModal, ResolveForecastModal, UpdateForecastModal } from "./j
 import { checkAllResolutions } from "./journal/resolver";
 import { ScoringMode } from "./journal/scoring";
 import { today } from "./journal/schema";
-import { forecastForFile, migrateHistories } from "./journal/store";
+import { forecastForFile, migrateHistories, setExcluded } from "./journal/store";
 import { parseSpec } from "./types";
 
 interface Settings {
@@ -129,6 +129,23 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
       id: "resolve-forecast", name: "Resolve this forecast",
       checkCallback: (checking) => this.withActiveForecast(checking, (file, f) => new ResolveForecastModal(this, file, f).open()),
     });
+    // Two commands rather than one toggle, so the palette says what will happen.
+    for (const exclude of [true, false]) {
+      this.addCommand({
+        id: exclude ? "exclude-from-stats" : "include-in-stats",
+        name: exclude ? "Exclude this forecast from stats" : "Include this forecast in stats again",
+        checkCallback: (checking) => {
+          const file = this.app.workspace.getActiveFile();
+          const f = forecastForFile(this.app, file);
+          if (!file || !f || f.excluded === exclude) return false;
+          if (!checking) void setExcluded(this.app, file, exclude).then(() => {
+            new Notice(exclude ? "Excluded from stats. It still shows in your open list until it resolves." : "Included in stats again.");
+            this.notifyChanged();
+          });
+          return true;
+        },
+      });
+    }
     this.addCommand({
       id: "insert-inline-forecast", name: "Insert inline forecast",
       editorCallback: (editor) => {

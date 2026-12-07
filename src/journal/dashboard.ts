@@ -168,6 +168,7 @@ export class ForecastDashboard extends MarkdownRenderChild {
     this.renderCalibration(root, s);
     this.renderBreakdown(root, s);
     this.renderTopics(root, s);
+    this.renderHorizons(root, s);
     this.renderOpen(root, all);
     this.renderResolved(root, s);
   }
@@ -214,6 +215,10 @@ export class ForecastDashboard extends MarkdownRenderChild {
     }
     const due = all.filter((f) => isDue(f)).length;
     tile("Open", String(s.open), due ? `${due} past their resolve date` : `${s.voided ? `${s.voided} voided · ` : ""}none overdue`);
+    if (s.excluded) {
+      const done = s.excludedResolved ? ` (${s.excludedResolved} resolved)` : "";
+      root.createDiv({ cls: "fj-muted fj-note", text: `${s.excluded} forecast${s.excluded === 1 ? " is" : "s are"} excluded from stats${done} and left out of every score below. Run "Include this forecast in stats again" in one to bring it back.` });
+    }
     if (s.h2hN > 0 && s.h2hN < 20) root.createDiv({ cls: "fj-muted fj-note", text: `Only ${s.h2hN} scored head-to-head: differences this small are mostly luck. Keep going.` });
   }
 
@@ -340,6 +345,28 @@ export class ForecastDashboard extends MarkdownRenderChild {
     }
   }
 
+  private renderHorizons(root: HTMLElement, s: Summary) {
+    if (s.horizons.length < 2) return; // one bucket says nothing the tiles don't
+    root.createEl("h4", { text: "By time to resolution" });
+    const table = root.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
+    const hr = table.createEl("thead").createEl("tr");
+    for (const h of ["Time before resolution", "Forecasts", "Your Brier", "vs market (you / market)"]) hr.createEl("th", { text: h });
+    const tb = table.createEl("tbody");
+    for (const r of s.horizons) {
+      const tr = tb.createEl("tr");
+      tr.createEl("td", { text: r.label });
+      tr.createEl("td", { text: String(r.n), cls: "fj-num" });
+      tr.createEl("td", { text: b3(r.you), cls: "fj-num" });
+      tr.createEl("td", { cls: "fj-num", text: r.vsMarketN ? `${b3(r.youVsMarket)} / ${b3(r.market)} (n=${r.vsMarketN})` : "—" });
+    }
+    root.createDiv({
+      cls: "fj-muted fj-note",
+      text: s.mode === "time"
+        ? "Each forecast counts in every row its life overlapped, scored on what you said at that distance from resolution. Far-out questions are usually harder: compare yourself with the market in the same row, not across rows."
+        : "Your last forecast on each question, by how long before resolution you made it. Compare yourself with the market in the same row, not across rows.",
+    });
+  }
+
   private renderOpen(root: HTMLElement, all: Forecast[]) {
     const open = all.filter((f) => f.status === "open").sort((a, b) => (a.resolves ?? "9999").localeCompare(b.resolves ?? "9999"));
     root.createEl("h4", { text: `Open forecasts (${open.length})` });
@@ -354,6 +381,7 @@ export class ForecastDashboard extends MarkdownRenderChild {
       const q = tr.createEl("td");
       q.createEl("a", { text: f.question, cls: "fj-link" }).onclick = () => this.open(f.path);
       if (f.topic) q.createSpan({ cls: "fj-chip", text: f.topic });
+      if (f.excluded) q.createSpan({ cls: "fj-chip fj-chip-muted", text: "not scored" });
       tr.createEl("td", { text: fmtPct(f.forecast), cls: "fj-num" });
       tr.createEl("td", { text: fmtPct(f.marketP), cls: "fj-num" });
       const now = tr.createEl("td", { cls: "fj-num" });

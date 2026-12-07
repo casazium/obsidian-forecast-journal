@@ -2,7 +2,7 @@ import { FakeApp, at, gamma, host, kalshiMarket, ok, routes } from "../helpers";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { Notice, TFile, __setRequestHandler } from "obsidian";
-import { createForecast, eolOf, forecastForFile, listForecasts, migrateHistories, resolveForecast, updateForecast } from "../../src/journal/store";
+import { createForecast, eolOf, forecastForFile, listForecasts, migrateHistories, resolveForecast, setExcluded, updateForecast } from "../../src/journal/store";
 import { checkAllResolutions } from "../../src/journal/resolver";
 import { saveAllDrafts, saveDraft } from "../../src/journal/inline";
 import { parseHistory } from "../../src/journal/history";
@@ -226,6 +226,42 @@ describe("resolveForecast", () => {
     await resolveForecast(app as never, file, "yes", "manual");
     assert.equal(app.fm(file.path).result, "yes");
     assert.doesNotMatch(app.body(file.path), /## Review/);
+  });
+});
+
+describe("setExcluded", () => {
+  const setup = () => {
+    const app = new FakeApp();
+    const file = app.add("F/q.md", { type: "forecast", question: "Q", forecast: 0.8, status: "resolved", result: "no", topic: "T" }, "\n## Log\n- x\n");
+    return { app, file };
+  };
+
+  it("sets the flag, logs it, and leaves everything else alone", async () => {
+    const { app, file } = setup();
+    await setExcluded(app as never, file, true);
+    const fm = app.fm(file.path);
+    assert.equal(fm.exclude_from_stats, true);
+    assert.deepEqual([fm.forecast, fm.status, fm.result, fm.topic], [0.8, "resolved", "no", "T"]);
+    assert.match(app.body(file.path), /## Log\n- x\n- .* · excluded from stats\n/);
+    assert.equal(forecastForFile(app as never, file)!.excluded, true);
+  });
+
+  it("removes the field when included again, rather than writing false", async () => {
+    const { app, file } = setup();
+    await setExcluded(app as never, file, true);
+    await setExcluded(app as never, file, false);
+    assert.ok(!("exclude_from_stats" in app.fm(file.path)));
+    assert.match(app.body(file.path), /included in stats again\n$/);
+    assert.equal(forecastForFile(app as never, file)!.excluded, false);
+  });
+
+  it("is safe to repeat", async () => {
+    const { app, file } = setup();
+    await setExcluded(app as never, file, false);
+    assert.ok(!("exclude_from_stats" in app.fm(file.path)));
+    await setExcluded(app as never, file, true);
+    await setExcluded(app as never, file, true);
+    assert.equal(app.fm(file.path).exclude_from_stats, true);
   });
 });
 

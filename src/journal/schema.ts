@@ -17,6 +17,7 @@ import { HistoryPoint, parseHistory, parseStamp, synthesizeHistory } from "./his
  *   result: yes | no                    # once resolved
  *   resolved: 2027-03-19
  *   resolution_source: kalshi | polymarket | manual
+ *   exclude_from_stats: true            # optional: keep out of every score on the dashboard
  *
  * Scoring always pairs `forecast` with `market_p` taken at the same moment, so
  * "you vs the market" compares like with like.
@@ -42,6 +43,8 @@ export interface Forecast {
   source?: string;
   /** Link back to the note an inline forecast was written in, if any. */
   origin?: string;
+  /** `exclude_from_stats: true`: left out of every score, calibration and breakdown. */
+  excluded: boolean;
   /** Every committed (you, market) pair, oldest first. Never empty. */
   history: HistoryPoint[];
   /** False when `history` was reconstructed because the note has no `history` field yet. */
@@ -100,6 +103,10 @@ const date = (v: unknown) => {
   return d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : undefined;
 };
 
+/** true / "true" / "yes" / "1" (any case); anything else, including a missing field, is false. */
+export const truthy = (v: unknown): boolean =>
+  v === true || v === 1 || (typeof v === "string" && ["true", "yes", "1"].includes(v.trim().toLowerCase()));
+
 /** Build a Forecast from frontmatter, or null if this note isn't a (valid) forecast. */
 export function fromFrontmatter(path: string, basename: string, fm: Record<string, unknown> | undefined): Forecast | null {
   if (!fm || (str(fm.type) ?? "").toLowerCase() !== "forecast") return null;
@@ -137,6 +144,7 @@ export function fromFrontmatter(path: string, basename: string, fm: Record<strin
     resolvedAt: parseStamp(str(fm.resolved_at) ?? "") ?? parseStamp(date(fm.resolved) ?? ""),
     source: str(fm.resolution_source),
     origin: str(fm.origin),
+    excluded: truthy(fm.exclude_from_stats),
     history,
     hasStoredHistory: stored.length > 0,
   };

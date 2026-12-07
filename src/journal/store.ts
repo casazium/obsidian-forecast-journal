@@ -181,6 +181,15 @@ export async function resolveForecast(app: App, file: TFile, result: "yes" | "no
   });
 }
 
+/** Leave a forecast out of every score (or put it back), and log the change. */
+export async function setExcluded(app: App, file: TFile, excluded: boolean) {
+  await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+    if (excluded) fm.exclude_from_stats = true;
+    else delete fm.exclude_from_stats;
+  });
+  await appendToSection(app, file, "## Log", logLine(excluded ? "excluded from stats" : "included in stats again"));
+}
+
 /** One-time: give notes written before `history` existed a history field (from their Log lines). */
 export async function migrateHistories(app: App): Promise<number> {
   let n = 0;

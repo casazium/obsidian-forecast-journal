@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { parseList, toNum } from "../../src/api";
 import { headline, parseSpec, specKey, type Quote } from "../../src/types";
-import { fmtPct, fromFrontmatter, isDue, nowStamp, parseMarketField, parseProbability, today } from "../../src/journal/schema";
+import { fmtPct, fromFrontmatter, isDue, nowStamp, parseMarketField, parseProbability, today, truthy } from "../../src/journal/schema";
 import { parseMarketInput, specToString } from "../../src/journal/markets";
 import { isInlineForecast, parseInline } from "../../src/journal/inline-parse";
 
@@ -64,6 +64,17 @@ describe("fromFrontmatter", () => {
     assert.equal(fm({ type: "forecast", forecast: "lots" }), null);
     assert.equal(fm({ type: ["forecast"], forecast: 0.3 }), null);
     assert.ok(fm({ type: "Forecast", forecast: 0.3 }));
+  });
+
+  it("reads exclude_from_stats as a yes/no flag, off by default", () => {
+    const ex = (v: unknown) => fm({ type: "forecast", forecast: 0.3, ...(v === undefined ? {} : { exclude_from_stats: v }) })!.excluded;
+    for (const v of [true, "true", "TRUE", "yes", " Yes ", "1", 1]) assert.equal(ex(v), true, String(v));
+    for (const v of [undefined, false, "false", "no", "0", 0, "", "maybe", null, ["true"], { a: 1 }]) assert.equal(ex(v), false, JSON.stringify(v));
+  });
+
+  it("truthy only accepts clear yeses", () => {
+    assert.deepEqual([true, 1, "on"].map(truthy), [true, true, false]);
+    assert.equal(truthy(2), false);
   });
 
   it("accepts percentages written as strings", () => assert.equal(fm({ type: "forecast", forecast: "30%" })!.forecast, 0.3));

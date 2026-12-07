@@ -162,3 +162,4 @@ ul.fj-attn.fj-attn > li, ul.fj-attn-reasons.fj-attn-reasons > li { margin-inline
 .is-phone .fj-attn-tag { display: block; min-width: 0; }
 .fj-attn-title { margin-bottom: var(--size-4-2); }
 .fj-clickable { cursor: pointer; }
+.fj-chip-muted { border-style: dashed; }

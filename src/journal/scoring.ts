@@ -29,6 +29,8 @@ export const skill = (yours: number | undefined, reference: number | undefined):
 
 export type ScoringMode = "time" | "latest";
 
+const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : undefined);
+
 export interface TimeWeighted {
   /** Time-weighted mean Brier for you. */
   you: number;
@@ -157,11 +159,104 @@ export function breakdown(scored: ScoredForecast[], bins: CalibrationBin[]): Bre
   return { n, baseRate, reliability, resolution, uncertainty, brier: brierP, withinBin: brierP - (reliability - resolution + uncertainty) };
 }
 
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+/** Time-to-resolution buckets: [from, to) in ms before resolution. */
+export const HORIZONS: { label: string; from: number; to: number }[] = [
+  { label: "Under a week", from: 0, to: 7 * DAY },
+  { label: "1–4 weeks", from: 7 * DAY, to: 30 * DAY },
+  { label: "1–3 months", from: 30 * DAY, to: 91 * DAY },
+  { label: "3–12 months", from: 91 * DAY, to: 365 * DAY },
+  { label: "Over a year", from: 365 * DAY, to: Infinity },
+];
+
+/** One forecast's score within one horizon bucket. */
+export interface HorizonPart {
+  bucket: number;
+  you: number;
+  /** Undefined if any interval in this bucket lacks a market price. */
+  market?: number;
+}
+
+/** Index into HORIZONS for a time-to-resolution (negative counts as 0). */
+export const horizonBucket = (ms: number) => HORIZONS.findIndex((h) => Math.max(0, ms) < h.to);
+
+/**
+ * Splits one resolved forecast's score by how far from resolution it was when each value stood.
+ *
+ * Time mode: every held interval (as in `timeWeighted`) is cut at the bucket edges, counted back from
+ * the resolution time, and each bucket gets the time-weighted Brier of the part of the forecast's life
+ * that fell in it, for you and for the market over the same stretch. A forecast made four months out
+ * and updated weekly counts in four buckets, each judged on what you said at that distance.
+ *
+ * Latest mode: only your last forecast counts, in the bucket for how long before resolution you made it.
+ *
+ * Forecasts without dated history (no `created`, no `history`) have no known horizon and return [].
+ */
+export function horizonParts(f: Forecast, yes: boolean, mode: ScoringMode): HorizonPart[] {
+  const h = [...f.history].sort((a, b) => a.t - b.t);
+  if (h[0].t <= 0) return [];
+  const lastT = h[h.length - 1].t;
+  const end = Math.max(f.resolvedAt ?? lastT, lastT);
+  const last = h[h.length - 1];
+  const latestOnly = (): HorizonPart[] => [{
+    bucket: horizonBucket(end - lastT), you: brier(last.p, yes),
+    ...(last.m !== undefined ? { market: brier(last.m, yes) } : {}),
+  }];
+  if (mode === "latest" || end - h[0].t <= 0) return latestOnly();
+
+  const acc = HORIZONS.map(() => ({ w: 0, you: 0, market: 0, marketOk: true }));
+  h.forEach((pt, i) => {
+    const a = pt.t, b = i + 1 < h.length ? h[i + 1].t : end;
+    HORIZONS.forEach((hz, k) => {
+      // Bucket k covers times in [end − to, end − from).
+      const w = Math.min(b, end - hz.from) - Math.max(a, end - hz.to);
+      if (w <= 0) return;
+      const x = acc[k];
+      x.w += w;
+      x.you += w * brier(pt.p, yes);
+      if (pt.m === undefined) x.marketOk = false;
+      else x.market += w * brier(pt.m, yes);
+    });
+  });
+  return acc.flatMap((x, bucket) => (x.w > 0
+    ? [{ bucket, you: x.you / x.w, ...(x.marketOk ? { market: x.market / x.w } : {}) }]
+    : []));
+}
+
+export interface HorizonRow {
+  label: string;
+  /** Resolved forecasts with any time in this bucket. */
+  n: number;
+  you: number;
+  vsMarketN: number;
+  youVsMarket?: number;
+  market?: number;
+}
+
+export function horizonRows(scored: ScoredForecast[], mode: ScoringMode): HorizonRow[] {
+  const per = HORIZONS.map(() => [] as HorizonPart[]);
+  for (const s of scored) for (const part of horizonParts(s.f, s.yes, mode)) per[part.bucket].push(part);
+  return per.flatMap((parts, k) => {
+    if (!parts.length) return [];
+    const h = parts.filter((p) => p.market !== undefined);
+    return [{
+      label: HORIZONS[k].label, n: parts.length, you: mean(parts.map((p) => p.you))!,
+      vsMarketN: h.length, youVsMarket: mean(h.map((p) => p.you)), market: mean(h.map((p) => p.market!)),
+    }];
+  });
+}
+
 export interface Summary {
   mode: ScoringMode;
   open: number;
   resolved: number;
   voided: number;
+  /** Forecasts marked `exclude_from_stats` (any status). They count in open/voided, never in a score. */
+  excluded: number;
+  /** Of those, how many are resolved YES/NO, i.e. would otherwise have been scored. */
+  excludedResolved: number;
   youAll?: number;
   h2hN: number;
   youH2H?: number;
@@ -181,10 +276,9 @@ export interface Summary {
   losses: number;
   bins: CalibrationBin[];
   topics: TopicRow[];
+  horizons: HorizonRow[];
   scored: ScoredForecast[];
 }
-
-const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : undefined);
 
 export function scoreOne(f: Forecast, mode: ScoringMode): ScoredForecast | null {
   if (f.status !== "resolved" || !f.result) return null;
@@ -201,7 +295,8 @@ export function scoreOne(f: Forecast, mode: ScoringMode): ScoredForecast | null 
   return { f, yes, latest, time, ...active };
 }
 
-export function summarize(all: Forecast[], mode: ScoringMode = "time", binCount = 10): Summary {
+export function summarize(everything: Forecast[], mode: ScoringMode = "time", binCount = 10): Summary {
+  const all = everything.filter((f) => !f.excluded);
   const scored = all.map((f) => scoreOne(f, mode)).filter((s): s is ScoredForecast => !!s);
   const h2h = scored.filter((s) => s.market !== undefined);
   const youH2H = mean(h2h.map((s) => s.you));
@@ -231,9 +326,12 @@ export function summarize(all: Forecast[], mode: ScoringMode = "time", binCount 
   const youAll = mean(scored.map((s) => s.you));
   return {
     mode,
-    open: all.filter((f) => f.status === "open").length,
+    // Excluded forecasts still need resolving, so they still count as open (or void).
+    open: everything.filter((f) => f.status === "open").length,
     resolved: scored.length,
-    voided: all.filter((f) => f.status === "void").length,
+    voided: everything.filter((f) => f.status === "void").length,
+    excluded: everything.length - all.length,
+    excludedResolved: everything.filter((f) => f.excluded && f.status === "resolved").length,
     youAll,
     h2hN: h2h.length,
     youH2H,
@@ -249,6 +347,7 @@ export function summarize(all: Forecast[], mode: ScoringMode = "time", binCount 
     losses: h2h.filter((s) => s.you > s.market! + EPS).length,
     bins,
     topics,
+    horizons: horizonRows(scored, mode),
     scored,
   };
 }

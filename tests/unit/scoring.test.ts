@@ -1,7 +1,7 @@
-import { forecast } from "../helpers";
+import { at, forecast } from "../helpers";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { CHANCE_BRIER, CHANCE_LOG, LOG_CLAMP, SPARSE_BIN, breakdown, brier, logLoss, scoreOne, skill, summarize, timeWeighted, wilson } from "../../src/journal/scoring";
+import { CHANCE_BRIER, CHANCE_LOG, HORIZONS, LOG_CLAMP, SPARSE_BIN, breakdown, brier, horizonBucket, horizonParts, horizonRows, logLoss, scoreOne, skill, summarize, timeWeighted, wilson } from "../../src/journal/scoring";
 
 const close = (got: number | undefined, want: number, eps = 1e-9) =>
   assert.ok(got !== undefined && Math.abs(got - want) < eps, `got ${got}, want ${want}`);
@@ -330,4 +330,150 @@ describe("Brier breakdown (Murphy)", () => {
   });
 
   it("is undefined with nothing resolved", () => assert.equal(breakdown([], []), undefined));
+});
+
+const DAY = 86_400_000;
+
+describe("horizonBucket", () => {
+  it("puts times at the lower edge in the higher bucket", () => {
+    assert.deepEqual([0, 7 * DAY - 1, 7 * DAY, 30 * DAY - 1, 30 * DAY, 91 * DAY, 365 * DAY - 1, 365 * DAY, 5000 * DAY].map(horizonBucket), [0, 0, 1, 1, 2, 3, 3, 4, 4]);
+  });
+  it("treats a negative time (resolved before the forecast) as zero", () => assert.equal(horizonBucket(-DAY), 0));
+  it("covers every time with no gaps or overlaps", () => {
+    for (let k = 1; k < HORIZONS.length; k++) assert.equal(HORIZONS[k].from, HORIZONS[k - 1].to);
+    assert.equal(HORIZONS[0].from, 0);
+    assert.equal(HORIZONS.at(-1)!.to, Infinity);
+  });
+});
+
+describe("horizonParts", () => {
+  // 20% (market 30%) from Jan 1 to Nov 20, then 80% (market 70%) until it resolves YES on Dec 1.
+  const end = at("2026-12-01 00:00"), switchT = at("2026-11-20 00:00");
+  const long = (fm: Record<string, unknown> = {}) => forecast({
+    forecast: 0.8, market_p: 0.7, result: "yes", resolved_at: "2026-12-01 00:00",
+    history: ["2026-01-01 00:00 · me 20% · mkt 30%", "2026-11-20 00:00 · me 80% · mkt 70%"], ...fm,
+  });
+  const byBucket = (parts: ReturnType<typeof horizonParts>) => Object.fromEntries(parts.map((p) => [p.bucket, p]));
+
+  it("time mode: scores each stretch of the forecast's life in its own bucket", () => {
+    const parts = byBucket(horizonParts(long(), true, "time"));
+    assert.deepEqual(Object.keys(parts).map(Number), [0, 1, 2, 3]); // under a year from Jan 1 to Dec 1: nothing in "Over a year"
+    // Last week: only the 80% stood.
+    close(parts[0].you, 0.04);
+    close(parts[0].market!, 0.09);
+    // 7–30 days out: the 20% until Nov 20, then the 80%, weighted by time.
+    const wA = switchT - (end - 30 * DAY), wB = end - 7 * DAY - switchT;
+    close(parts[1].you, (wA * 0.64 + wB * 0.04) / (wA + wB));
+    close(parts[1].market!, (wA * 0.49 + wB * 0.09) / (wA + wB));
+    // Further out: only the 20%.
+    close(parts[2].you, 0.64);
+    close(parts[3].you, 0.64);
+    close(parts[3].market!, 0.49);
+  });
+
+  it("time mode: a NO resolution scores from the other side", () => close(byBucket(horizonParts(long(), false, "time"))[0].you, 0.64));
+
+  it("time mode: puts forecasts made over a year out in the last bucket", () => {
+    const parts = horizonParts(long({ history: ["2024-06-01 00:00 · me 20% · mkt 30%", "2026-11-20 00:00 · me 80% · mkt 70%"] }), true, "time");
+    assert.deepEqual(parts.map((p) => p.bucket), [0, 1, 2, 3, 4]);
+    close(parts[4].you, 0.64);
+  });
+
+  it("time mode: leaves out the market only in buckets where a price is missing", () => {
+    const parts = byBucket(horizonParts(long({ history: ["2026-01-01 00:00 · me 20%", "2026-11-20 00:00 · me 80% · mkt 70%"] }), true, "time"));
+    close(parts[0].market!, 0.09);
+    for (const k of [1, 2, 3]) assert.ok(!("market" in parts[k]), `bucket ${k}`);
+  });
+
+  it("latest mode: only the last forecast, in the bucket for how long before resolution it was made", () => {
+    assert.deepEqual(horizonParts(long(), true, "latest").map((p) => [p.bucket, +p.you.toFixed(6), +p.market!.toFixed(6)]), [[1, 0.04, 0.09]]);
+    const noMkt = horizonParts(long({ history: ["2026-01-01 00:00 · me 20% · mkt 30%", "2026-11-20 00:00 · me 80%"] }), true, "latest");
+    assert.ok(!("market" in noMkt[0]));
+  });
+
+  it("falls back to the last forecast when the forecast had no duration", () => {
+    const f = forecast({ forecast: 0.9, result: "no", resolved_at: "2026-12-01 10:00", history: ["2026-12-01 10:00 · me 90%"] });
+    assert.deepEqual(horizonParts(f, false, "time").map((p) => [p.bucket, +p.you.toFixed(6)]), [[0, 0.81]]);
+  });
+
+  it("ends at the last forecast when the resolution time is missing or earlier", () => {
+    const noTime = forecast({ forecast: 0.8, result: "yes", history: ["2026-11-01 00:00 · me 20%", "2026-11-20 00:00 · me 80%"] });
+    const early = forecast({ forecast: 0.8, result: "yes", resolved_at: "2026-10-01 00:00", history: ["2026-11-01 00:00 · me 20%", "2026-11-20 00:00 · me 80%"] });
+    for (const f of [noTime, early]) {
+      const parts = byBucket(horizonParts(f, true, "time"));
+      assert.deepEqual(Object.keys(parts).map(Number), [0, 1]);
+      close(parts[0].you, 0.64); // the 20% stood for the last 7 days before Nov 20
+    }
+  });
+
+  it("doesn't count a forecast in a bucket it only touches at the edge", () => {
+    // Made exactly 7 days before it resolved: all of it is "Under a week", none of it "1–4 weeks".
+    const f = forecast({ forecast: 0.7, result: "yes", resolved_at: "2026-12-08 00:00", history: ["2026-12-01 00:00 · me 70%"] });
+    assert.deepEqual(horizonParts(f, true, "time").map((p) => p.bucket), [0]);
+  });
+
+  it("returns nothing for a forecast with no dated history", () => {
+    assert.deepEqual(horizonParts(forecast({ forecast: 0.3, result: "yes" }), true, "time"), []);
+    assert.deepEqual(horizonParts(forecast({ forecast: 0.3, result: "yes" }), true, "latest"), []);
+  });
+
+  it("sorts unsorted history first", () => {
+    const f = long({ history: ["2026-11-20 00:00 · me 80% · mkt 70%", "2026-01-01 00:00 · me 20% · mkt 30%"] });
+    assert.deepEqual(horizonParts(f, true, "time"), horizonParts(long(), true, "time"));
+  });
+});
+
+describe("horizonRows", () => {
+  const near = forecast({ forecast: 0.9, market_p: 0.5, result: "yes", resolved_at: "2026-12-05 00:00", history: ["2026-12-01 00:00 · me 90% · mkt 50%"] });
+  const nearNoMkt = forecast({ forecast: 0.6, result: "no", resolved_at: "2026-12-05 00:00", history: ["2026-12-01 00:00 · me 60%"] });
+  const far = forecast({ forecast: 0.3, market_p: 0.4, result: "no", resolved_at: "2026-12-31 00:00", history: ["2026-06-01 00:00 · me 30% · mkt 40%"] });
+  const undated = forecast({ forecast: 0.3, result: "no" });
+
+  it("averages per bucket, in bucket order, skipping empty buckets and undated forecasts", () => {
+    const rows = horizonRows([far, near, nearNoMkt, undated].map((f) => scoreOne(f, "latest")!), "latest");
+    assert.deepEqual(rows.map((r) => [r.label, r.n, r.vsMarketN]), [["Under a week", 2, 1], ["3–12 months", 1, 1]]);
+    close(rows[0].you, (0.01 + 0.36) / 2);
+    close(rows[0].youVsMarket!, 0.01);
+    close(rows[0].market!, 0.25);
+    close(rows[1].you, 0.09);
+  });
+
+  it("counts a forecast once in every bucket its life overlapped (time mode)", () => {
+    const rows = horizonRows([far, near].map((f) => scoreOne(f, "time")!), "time");
+    assert.deepEqual(rows.map((r) => [r.label, r.n]), [["Under a week", 2], ["1–4 weeks", 1], ["1–3 months", 1], ["3–12 months", 1]]);
+  });
+
+  it("is empty with nothing scored, and has no market figures without prices", () => {
+    assert.deepEqual(horizonRows([], "time"), []);
+    const [r] = horizonRows([scoreOne(nearNoMkt, "time")!], "time");
+    assert.deepEqual([r.vsMarketN, r.youVsMarket, r.market], [0, undefined, undefined]);
+  });
+});
+
+describe("exclude from stats", () => {
+  const kept = [resolved(0.8, 0.6, "yes", "Tech"), resolved(0.2, 0.4, "no", "Tech")];
+  const out = [
+    forecast({ forecast: 0.99, market_p: 0.1, result: "no", topic: "Bad day", exclude_from_stats: true, history: ["2026-12-01 00:00 · me 99% · mkt 10%"], resolved_at: "2026-12-02 00:00" }),
+    forecast({ forecast: 0.5, exclude_from_stats: "yes" }),
+    forecast({ forecast: 0.5, status: "void", exclude_from_stats: true }),
+  ];
+
+  it("leaves excluded forecasts out of every score", () => {
+    const withOut = summarize([...kept, ...out], "time"), without = summarize(kept, "time");
+    for (const k of ["resolved", "youAll", "h2hN", "youH2H", "marketH2H", "skillVsMarket", "logAll", "wins", "losses", "bins", "topics", "horizons", "breakdown"] as const) {
+      assert.deepEqual(withOut[k], without[k], k);
+    }
+    assert.deepEqual(withOut.scored.map((s) => s.f), without.scored.map((s) => s.f));
+  });
+
+  it("still counts them as open or void, and says how many there are", () => {
+    const s = summarize([...kept, ...out], "time");
+    assert.deepEqual([s.open, s.voided, s.excluded, s.excludedResolved], [1, 1, 3, 1]);
+    assert.deepEqual([summarize(kept).excluded, summarize(kept).excludedResolved], [0, 0]);
+  });
+
+  it("scores nothing when everything is excluded", () => {
+    const s = summarize([out[0]], "time");
+    assert.deepEqual([s.resolved, s.youAll, s.breakdown, s.bins, s.horizons, s.excluded], [0, undefined, undefined, [], [], 1]);
+  });
 });
