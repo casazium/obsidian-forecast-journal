@@ -80,6 +80,8 @@
 .fj-axis-title { fill: var(--text-muted); font-size: 11px; }
 .fj-dot { fill: var(--interactive-accent); stroke: var(--background-primary); stroke-width: 2; }
 .fj-hit { fill: transparent; cursor: default; }
+/* A horizontal drag over a forecast chart scrubs through it; a vertical one still scrolls the note. */
+.fj-fc .fj-hit { touch-action: pan-y; }
 .fj-ci { stroke: var(--interactive-accent); stroke-width: 1.5; stroke-linecap: round; opacity: 0.6; }
 .fj-bin.is-sparse { opacity: 0.4; }
 .fj-table tr.fj-sparse td { color: var(--text-faint); }
@@ -192,3 +194,19 @@ ul.fj-attn.fj-attn > li, ul.fj-attn-reasons.fj-attn-reasons > li { margin-inline
 .fj-modal .fj-practice-reveal > div:first-child { font-weight: var(--font-semibold); }
 .fj-modal .fj-practice-reveal.fj-yes { border-left-color: var(--color-green); }
 .fj-modal .fj-practice-reveal.fj-no { border-left-color: var(--color-red); }
+
+/* Phones: the wide dashboard tables (open, resolved, Brier parts) become one card per row, each value
+   labelled with its column, instead of a squeezed table you have to scroll sideways. */
+.is-phone .fj-stack, .is-phone .fj-stack tbody { display: block; }
+.is-phone .fj-stack thead { display: none; }
+.is-phone .fj-stack tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--size-4-1) var(--size-4-3);
+  padding: var(--size-4-2) 0; border-bottom: 1px solid var(--background-modifier-border); }
+.is-phone .fj-stack td { border: 0; padding: 0; }
+.is-phone .fj-stack td:first-child, .is-phone .fj-breakdown td:last-child { flex-basis: 100%; }
+.is-phone .fj-stack td:not(:first-child)[data-label]:not([data-label=""])::before {
+  content: attr(data-label) " "; color: var(--text-muted); font-size: var(--font-ui-smaller); }
+.is-phone .fj-stack td:empty { display: none; }
+/* Phones: buttons in lists and tables big enough to tap, and the reasoning box full width. */
+.is-phone .fj-attn-actions button, .is-phone .fj-stack button { min-height: 36px; padding: 0 var(--size-4-3); }
+.is-phone .fj-inline button.fj-inline-btn { min-height: 30px; padding: 0 var(--size-4-3); }
+.is-phone .fj-modal .fj-textarea .setting-item-control, .is-phone .fj-modal .fj-textarea .setting-item-control textarea { width: 100%; }

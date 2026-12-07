@@ -1,7 +1,7 @@
 import { at, forecast } from "../helpers";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildChartModel, pointAt, spreadLabels, timeTicks } from "../../src/journal/chart-model";
+import { buildChartModel, chartFrame, pointAt, spreadLabels, timeTicks } from "../../src/journal/chart-model";
 
 const DAY = 86_400_000;
 const hist = ["2026-12-01 10:00 · me 40% · mkt 50%", "2026-12-03 10:00 · me 30%", "2026-12-05 10:00 · me 35% · mkt 45%"];
@@ -113,6 +113,32 @@ describe("timeTicks", () => {
   it("falls back to the widest step when even that is too many", () => {
     assert.deepEqual(labels("2026-12-06 00:00", "2026-12-07 23:00", 1), ["Dec 6", "Dec 7"]);
     assert.deepEqual(labels("2026-12-01", "2026-12-31", 1), ["Dec 1", "Dec 29"]);
+  });
+});
+
+describe("chartFrame", () => {
+  for (const compact of [false, true]) {
+    it(`adds up, with room for end labels and axis text (${compact ? "phone" : "wide"})`, () => {
+      const g = chartFrame(compact);
+      assert.equal(g.PW, g.W - g.L - g.R);
+      assert.equal(g.PH, g.H - g.T - g.B);
+      assert.ok(g.PW > 0 && g.PH > 0);
+      assert.ok(g.R >= 70, "the right margin holds labels like 'Market 40%'");
+      assert.ok(g.L >= 30 && g.B >= 20, "room for the % axis and the date ticks");
+      assert.ok(g.maxTicks >= 3);
+    });
+  }
+  it("is narrower on phones, so it scales down less and its text stays legible", () => {
+    const wide = chartFrame(false), phone = chartFrame(true);
+    assert.ok(phone.W < wide.W);
+    // At a 350px column the phone frame draws at >= 0.9x, the wide one at well under 0.7x.
+    assert.ok(350 / phone.W >= 0.9 && 350 / wide.W < 0.7);
+    // Taller for its width, and no more ticks than fit.
+    assert.ok(phone.H / phone.W > wide.H / wide.W);
+    assert.ok(phone.maxTicks <= wide.maxTicks);
+  });
+  it("leaves at least 60 units between ticks at the most ticks allowed", () => {
+    for (const g of [chartFrame(false), chartFrame(true)]) assert.ok(g.PW / g.maxTicks >= 60, `${g.W}`);
   });
 });
 

@@ -133,6 +133,18 @@ export function timeTicks(t0: number, t1: number, max = 5): Tick[] {
 }
 
 /**
+ * The chart's drawing frame, in SVG units: width W and height H, margins L/R/T/B (the right one holds
+ * the end labels), the plot area PW × PH, and how many time ticks fit. The SVG scales to the column it's
+ * in, so a phone gets a narrower frame: drawn at nearly full size there, its text stays legible.
+ */
+export interface ChartFrame { W: number; H: number; L: number; R: number; T: number; B: number; PW: number; PH: number; maxTicks: number }
+
+export function chartFrame(compact: boolean): ChartFrame {
+  const [W, H, L, R, T, B, maxTicks] = compact ? [380, 240, 36, 78, 20, 26, 4] : [560, 226, 40, 92, 20, 26, 5];
+  return { W, H, L, R, T, B, PW: W - L - R, PH: H - T - B, maxTicks };
+}
+
+/**
  * Vertical positions for end-of-line labels: each as close to its line as possible, at least `gap`
  * apart, kept inside [top, bottom]. Input order is preserved in the output.
  */

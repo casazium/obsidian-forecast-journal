@@ -1,6 +1,6 @@
 import { App, MarkdownRenderChild, TFile, debounce } from "obsidian";
 import { Observed } from "./attention";
-import { ChartModel, ChartPoint, buildChartModel, pointAt, spreadLabels } from "./chart-model";
+import { ChartFrame, ChartModel, ChartPoint, buildChartModel, chartFrame, pointAt, spreadLabels, timeTicks } from "./chart-model";
 import { stamp } from "./history";
 import { Forecast, fmtPct } from "./schema";
 import { forecastForFile } from "./store";
@@ -19,9 +19,6 @@ const svgEl = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<strin
   return e;
 };
 
-const W = 560, H = 226, L = 40, R = 92, T = 20, B = 26;
-const PW = W - L - R, PH = H - T - B;
-
 /** Steps as one SVG path, broken where a step doesn't start where the last one ended. */
 function stepPath(steps: ChartModel["you"], x: (t: number) => number, y: (p: number) => number): string {
   let d = "";
@@ -39,12 +36,13 @@ const endWord = (m: ChartModel) =>
     : m.end.kind === "resolved" ? `Resolved ${m.end.winner ?? (m.end.result === "yes" ? "YES" : m.end.result === "no" ? "NO" : "")}`.trim() : "";
 
 /** Grid, axis labels and the resolution marker, shared by both charts. */
-function drawFrame(svg: SVGSVGElement, m: ChartModel, x: (t: number) => number, y: (p: number) => number) {
+function drawFrame(svg: SVGSVGElement, g: ChartFrame, m: ChartModel, x: (t: number) => number, y: (p: number) => number) {
+  const { H, L, T, PW, PH } = g;
   for (const v of [0, 0.25, 0.5, 0.75, 1]) {
     svgEl("line", { x1: L, x2: L + PW, y1: y(v), y2: y(v), class: "fj-grid" }, svg);
     svgEl("text", { x: L - 6, y: y(v) + 3.5, class: "fj-axis-label", "text-anchor": "end" }, svg).textContent = `${v * 100}%`;
   }
-  m.ticks.forEach((tk, i) => {
+  timeTicks(m.t0, m.t1, g.maxTicks).forEach((tk, i) => {
     const anchor = i === 0 && x(tk.t) - L < 20 ? "start" : "middle";
     svgEl("text", { x: x(tk.t), y: H - 8, class: "fj-axis-label", "text-anchor": anchor }, svg).textContent = tk.label;
   });
@@ -59,7 +57,8 @@ function drawFrame(svg: SVGSVGElement, m: ChartModel, x: (t: number) => number, 
  * Hover / keyboard: a crosshair that snaps to the nearest stop, and one tooltip (filled by `fill`) for
  * every series at that time.
  */
-function attachHover(svg: SVGSVGElement, wrap: HTMLElement, m: ChartModel, x: (t: number) => number, stops: { t: number }[], fill: (tip: HTMLElement, i: number) => void) {
+function attachHover(svg: SVGSVGElement, wrap: HTMLElement, g: ChartFrame, m: ChartModel, x: (t: number) => number, stops: { t: number }[], fill: (tip: HTMLElement, i: number) => void) {
+  const { W, L, T, PW, PH } = g;
   const tooltip = wrap.createDiv({ cls: "fj-tooltip" });
   const cross = svgEl("line", { x1: 0, x2: 0, y1: T, y2: T + PH, class: "fj-fc-cross" }, svg);
   const hit = svgEl("rect", { x: L, y: T, width: PW, height: PH, class: "fj-hit" }, svg);
@@ -85,8 +84,10 @@ function attachHover(svg: SVGSVGElement, wrap: HTMLElement, m: ChartModel, x: (t
     stops.forEach((s, i) => { if (Math.abs(s.t - t) < Math.abs(stops[best].t - t)) best = i; });
     return best;
   };
+  // pointerdown too, so a tap shows a value on a touch screen (pointermove alone needs a drag).
+  hit.addEventListener("pointerdown", (e) => show(nearest(e.clientX)));
   hit.addEventListener("pointermove", (e) => show(nearest(e.clientX)));
-  hit.addEventListener("pointerleave", hide);
+  hit.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") hide(); });
   svg.addEventListener("blur", hide);
   svg.addEventListener("keydown", (e) => {
     if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
@@ -101,7 +102,8 @@ function attachHover(svg: SVGSVGElement, wrap: HTMLElement, m: ChartModel, x: (t
 export const shortName = (s: string, max = 11) => (Array.from(s).length > max ? `${Array.from(s).slice(0, max - 1).join("")}…` : s);
 
 /** Multiple choice: one line per option, in a fixed colour order, with direct labels, legend and table. */
-function drawMultiChart(el: HTMLElement, m: ChartModel) {
+function drawMultiChart(el: HTMLElement, m: ChartModel, g: ChartFrame) {
+  const { W, H, L, T, PW, PH } = g;
   const opts = m.options!;
   const legend = el.createDiv({ cls: "fj-fc-legend" });
   opts.forEach((o, i) => {
@@ -119,7 +121,7 @@ function drawMultiChart(el: HTMLElement, m: ChartModel) {
     "aria-label": `Your probability for each of ${opts.length} options over time, ${m.points.length} update${m.points.length === 1 ? "" : "s"}. Use the arrow keys to step through them; the table below has every value.`,
   });
   wrap.appendChild(svg);
-  drawFrame(svg, m, x, y);
+  drawFrame(svg, g, m, x, y);
 
   // Later options first, so the first option sits on top where lines overlap.
   for (let i = opts.length - 1; i >= 0; i--) svgEl("path", { d: stepPath(opts[i].steps, x, y), class: `fj-fc-line is-opt-${i}` }, svg);
@@ -133,7 +135,7 @@ function drawMultiChart(el: HTMLElement, m: ChartModel) {
     svgEl("text", { x: L + PW + 8, y: ys[i] + 4, class: "fj-fc-label" }, svg).textContent = `${shortName(o.name)} ${fmtPct(last[i])}`;
   });
 
-  attachHover(svg, wrap, m, x, m.points, (tip, i) => {
+  attachHover(svg, wrap, g, m, x, m.points, (tip, i) => {
     tip.createDiv({ cls: "fj-fc-tip-head", text: `${stamp(m.points[i].t)} · ${i === 0 ? "First forecast" : "Update"}` });
     opts.forEach((o, k) => {
       const r = tip.createDiv({ cls: "fj-fc-tip-row" });
@@ -160,11 +162,13 @@ function drawMultiChart(el: HTMLElement, m: ChartModel) {
   }
 }
 
-/** Draw the chart for `model` into `el` (emptied first). Pure DOM; no Obsidian state. */
-export function drawForecastChart(el: HTMLElement, m: ChartModel) {
+/** Draw the chart for `model` into `el` (emptied first), in the compact frame on phones. */
+export function drawForecastChart(el: HTMLElement, m: ChartModel, compact = activeDocument.body.hasClass("is-phone")) {
   el.empty();
   el.addClass("fj-fc");
-  if (m.options) { drawMultiChart(el, m); return; }
+  const g = chartFrame(compact);
+  if (m.options) { drawMultiChart(el, m, g); return; }
+  const { W, H, L, T, PW, PH } = g;
 
   const legend = el.createDiv({ cls: "fj-fc-legend" });
   for (const [cls, name] of [["is-you", "You"], ["is-market", "Market"]] as const) {
@@ -189,7 +193,7 @@ export function drawForecastChart(el: HTMLElement, m: ChartModel) {
     "aria-label": `Your forecast and the market over time, ${m.points.length} update${m.points.length === 1 ? "" : "s"}. Use the arrow keys to step through them; the table below has every value.`,
   });
   wrap.appendChild(svg);
-  drawFrame(svg, m, x, y);
+  drawFrame(svg, g, m, x, y);
 
   // Lines under markers; market first so yours sits on top where they meet.
   if (m.market.length) svgEl("path", { d: stepPath(m.market, x, y), class: "fj-fc-line is-market" }, svg);
@@ -215,7 +219,7 @@ export function drawForecastChart(el: HTMLElement, m: ChartModel) {
     t: p.t, you: p.you, market: p.market, note: i === 0 ? "First forecast" : "Update",
   }));
   if (m.observed) stops.push({ t: m.observed.t, market: m.observed.p, note: "Market at the last background check" });
-  attachHover(svg, wrap, m, x, stops, (tooltip, i) => {
+  attachHover(svg, wrap, g, m, x, stops, (tooltip, i) => {
     const s = stops[i];
     tooltip.createDiv({ cls: "fj-fc-tip-head", text: `${stamp(s.t)} · ${s.note}` });
     const row = (cls: string, name: string, v?: number) => {

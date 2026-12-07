@@ -94,6 +94,18 @@ const pctSkill = (x: number) => { const v = Math.abs(x) * 100; return `${v < 1 ?
 const chanceWords = (x: number) => (Math.abs(x) < 0.005 ? "same as" : `${pctSkill(x)} ${x > 0 ? "better than" : "worse than"}`);
 
 /** Time-weighted mean of the market prices recorded with each forecast (undefined if any is missing). */
+/**
+ * Phones show this table as one card per row (styles.css: `.is-phone .fj-stack`), so label each cell
+ * with its column's header. Call once the table's rows are in.
+ */
+function stackOnPhones(table: HTMLTableElement) {
+  table.addClass("fj-stack");
+  const heads = Array.from(table.querySelectorAll("thead th"), (th) => th.textContent ?? "");
+  table.querySelectorAll("tbody tr").forEach((tr) => {
+    Array.from(tr.children).forEach((td, i) => td.setAttribute("data-label", heads[i] ?? ""));
+  });
+}
+
 function meanMarket(f: Forecast): number | undefined {
   const h = [...f.history].sort((a, b) => a.t - b.t);
   if (!h.every((x) => x.m !== undefined)) return undefined;
@@ -263,6 +275,7 @@ export class ForecastDashboard extends MarkdownRenderChild {
     row("Difficulty", b.uncertainty, "(not yours)", multi
       ? `What always forecasting the base rate would score: ${fmtPct(b.baseRate)} of the things you forecast happened (each multiple-choice option counts as one).`
       : `What always forecasting the base rate would score: ${fmtPct(b.baseRate)} of your questions resolved YES.`);
+    stackOnPhones(table);
     const spread = Math.abs(b.withinBin) >= 0.0005 ? ` ${b.withinBin > 0 ? "+" : "−"} ${b3(Math.abs(b.withinBin))} (forecasts that differ within a 10% bin)` : "";
     const basis = (s.mode === "time" ? " Uses each forecast's time-averaged probability, so it can differ a little from the time-weighted Brier above." : "")
       + (multi ? " Each option of a multiple-choice question is scored here as its own yes/no forecast, as in the calibration chart." : "");
@@ -335,9 +348,12 @@ export class ForecastDashboard extends MarkdownRenderChild {
       svgEl("circle", { cx, cy, r, class: "fj-dot" }, g);
       const hit = svgEl("circle", { cx, cy, r: Math.max(r + 6, 12), class: "fj-hit" }, svg);
       const text = `${Math.round(b.lo * 100)}–${Math.round(b.hi * 100)}% bin · ${b.n} forecast${b.n === 1 ? "" : "s"}\nYou said ${fmtPct(b.meanForecast)} on average · happened ${fmtPct(b.hitRate)}\n95% plausible range: ${fmtPct(b.ciLo)}–${fmtPct(b.ciHi)}${b.n < SPARSE_BIN ? " (too few to judge)" : ""}`;
-      hit.addEventListener("mouseenter", () => this.showTip(text, hit));
-      hit.addEventListener("mouseleave", () => this.tooltip.removeClass("is-visible"));
+      // Hover with a mouse; a tap on a touch screen (pointerdown) shows it until you tap elsewhere.
+      hit.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") this.showTip(text, hit); });
+      hit.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") this.tooltip.removeClass("is-visible"); });
+      hit.addEventListener("pointerdown", (e) => { e.stopPropagation(); this.showTip(text, hit); });
     }
+    svg.addEventListener("pointerdown", () => this.tooltip.removeClass("is-visible"));
   }
 
   private showTip(text: string, target: Element) {
@@ -413,6 +429,7 @@ export class ForecastDashboard extends MarkdownRenderChild {
         if (file) new UpdateForecastModal(this.host, file, f).open();
       };
     }
+    stackOnPhones(table);
   }
 
   private renderResolved(root: HTMLElement, s: Summary) {
@@ -445,5 +462,6 @@ export class ForecastDashboard extends MarkdownRenderChild {
       const verdict = r.market === undefined ? "" : r.you < r.market ? "✓ you" : r.you > r.market ? "market" : "tie";
       tr.createEl("td", { text: verdict, cls: "fj-muted" });
     }
+    stackOnPhones(table);
   }
 }
