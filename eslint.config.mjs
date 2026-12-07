@@ -11,4 +11,12 @@ export default defineConfig([
       },
     },
   },
+  {
+    // The community directory's review flags these, so catch them before a release.
+    files: ["src/**/*.ts"],
+    rules: {
+      "@typescript-eslint/no-misused-promises": "error",
+      "@typescript-eslint/no-floating-promises": "error",
+    },
+  },
 ]);

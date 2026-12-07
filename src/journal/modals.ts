@@ -403,7 +403,9 @@ export class ResolveForecastModal extends Modal {
         this.close();
       };
       const s = new Setting(contentEl).setClass("fj-stack").setName("Which happened?");
-      this.f.options.forEach((o, i) => s.addButton((b) => b.setButtonText(o).onClick(() => void pick(i))));
+      this.f.options.forEach((o, i) => {
+        s.addButton((b) => { b.setButtonText(o).onClick(() => void pick(i)); });
+      });
       new Setting(contentEl).addButton((b) => b.setButtonText("Void").setTooltip("Question was cancelled or ambiguous: excluded from scores")
         .onClick(() => void pick("void")));
       return;
