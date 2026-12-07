@@ -256,6 +256,11 @@ harder than Brier, and is shown against the market's when both were scored.
   still open they record the current price (in the plugin's `data.json`) for the "market moved" reminder.
 - Nothing else leaves your device: no telemetry, no analytics, and none of your notes or forecasts are sent
   anywhere. Requests carry only market tickers/slugs.
+- **Vault access**: forecasts can live anywhere in the vault, so the plugin lists your Markdown notes and
+  checks each one's frontmatter (from Obsidian's metadata cache) for `type: forecast`. It reads the text
+  only of forecast notes and of a note where you save inline forecasts, and it edits only forecast notes,
+  the `fc` chips you save, and the files it creates in your forecast folder (new forecasts, the base, CSV
+  exports).
 
 ## Source map
 - `src/journal/`: `schema.ts` (note format), `history.ts` (history field, migration from Log),
