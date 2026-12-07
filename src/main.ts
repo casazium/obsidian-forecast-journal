@@ -7,6 +7,7 @@ import { ForecastChartBlock } from "./journal/forecast-chart";
 import { inlineEditorExtension, inlinePostProcessor, saveAllDrafts } from "./journal/inline";
 import { ImportModal, NewForecastModal, ResolveDateModal, ResolveForecastModal, UpdateForecastModal } from "./journal/modals";
 import { exportCsv } from "./journal/export";
+import { ensureBase } from "./journal/bases";
 import { checkAllResolutions } from "./journal/resolver";
 import { ScoringMode } from "./journal/scoring";
 import { today } from "./journal/schema";
@@ -128,6 +129,16 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
 
     this.addCommand({ id: "new-forecast", name: "New forecast", callback: () => new NewForecastModal(this).open() });
     this.addCommand({ id: "open-dashboard", name: "Open forecast dashboard", callback: () => void this.openDashboard() });
+    this.addCommand({
+      id: "open-forecasts-base", name: "Open forecasts base (Bases table view)",
+      callback: async () => {
+        try {
+          const { file, created } = await ensureBase(this.app, this.settings.folder);
+          await this.app.workspace.getLeaf(false).openFile(file);
+          if (created) new Notice(`Created ${file.path}: your forecasts as a Bases table. Edit its views freely.`);
+        } catch (e) { new Notice(`Couldn't open the forecasts base: ${(e as Error).message}`); }
+      },
+    });
     this.addCommand({
       id: "update-forecast", name: "Update this forecast",
       checkCallback: (checking) => this.withActiveForecast(checking, (file, f) => new UpdateForecastModal(this, file, f).open()),

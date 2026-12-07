@@ -95,6 +95,14 @@ linking it inside the block:
 ```
 ````
 
+### Bases view
+**Open forecasts base** creates `Forecasts.base` in your forecast folder (once; it never overwrites your
+edits) and opens it: an [Obsidian Bases](https://help.obsidian.md/bases) table of every forecast note,
+with views for **Open** (by resolve date), **Due** (open and past their date), **Resolved** (with your and
+the market's Brier and their averages) and **By topic**. Bases can't read the history, so its Brier columns
+score your last forecast only; the dashboard has the time-weighted scores. Multiple-choice forecasts are
+listed but not scored there.
+
 ### Inline forecasts
 
 ![Inline forecasts rendered as live chips in a note](docs/inline.png)
@@ -238,7 +246,8 @@ harder than Brier, and is shown against the market's when both were scored.
   `scoring.ts` (Brier, log score, skill, time-weighted, calibration, decomposition, topics, horizons, exclusions), `chart-model.ts` + `forecast-chart.ts`
   (per-forecast chart), `attention.ts` (reminder rules), `markets.ts`
   (lookup / snapshot / resolution), `store.ts` (create / update / resolve / import notes), `csv.ts` +
-  `export.ts` (CSV export), `importers.ts` (Fatebook / PredictionBook parsers), `inline-parse.ts` +
+  `export.ts` (CSV export), `importers.ts` (Fatebook / PredictionBook parsers), `bases.ts` (the ready-made
+  Bases file), `inline-parse.ts` +
   `inline.ts` (inline chips: Reading view post-processor and Live Preview CodeMirror widget), `modals.ts`,
   `resolver.ts`, `dashboard.ts`.
 - `src/`: live market layer: `hub.ts` (one feed per market, paused when off screen), `polymarket.ts`,
