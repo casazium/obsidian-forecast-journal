@@ -102,7 +102,7 @@ edits) and opens it: an [Obsidian Bases](https://help.obsidian.md/bases) table o
 with views for **Open** (by resolve date), **Due** (open and past their date), **Resolved** (with your and
 the market's Brier and their averages) and **By topic**. Bases can't read the history, so its Brier columns
 score your last forecast only; the dashboard has the time-weighted scores. Multiple-choice forecasts are
-listed but not scored there.
+listed but not scored there. Needs Obsidian 1.10.3 or later (the command doesn't appear before that).
 
 ### Practice
 **Practice: forecast a resolved question** shows a popular yes/no question that has already resolved on

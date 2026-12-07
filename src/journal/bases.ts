@@ -104,6 +104,8 @@ views:
 `;
 
 export const BASE_NAME = "Forecasts.base";
+/** Group by and column summaries, which `BASE_FILE` uses, reached public Obsidian in 1.10.3. */
+export const BASES_MIN_VERSION = "1.10.3";
 
 /** The forecast folder's base: created with `BASE_FILE` if it isn't there, never overwritten. */
 export async function ensureBase(app: App, folder: string): Promise<{ file: TFile; created: boolean }> {

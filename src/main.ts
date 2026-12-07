@@ -1,4 +1,4 @@
-import { App, MarkdownView, Notice, Plugin, PluginSettingTab, Setting, SettingDefinitionItem, TFile, normalizePath } from "obsidian";
+import { App, MarkdownView, Notice, Plugin, PluginSettingTab, Setting, SettingDefinitionItem, TFile, normalizePath, requireApiVersion } from "obsidian";
 import { MarketErrorEmbed, MarketEmbed } from "./embed";
 import { MarketHub } from "./hub";
 import { AttentionSettings, Observed } from "./journal/attention";
@@ -7,7 +7,7 @@ import { ForecastChartBlock } from "./journal/forecast-chart";
 import { inlineEditorExtension, inlinePostProcessor, saveAllDrafts } from "./journal/inline";
 import { ImportModal, NewForecastModal, ResolveDateModal, ResolveForecastModal, UpdateForecastModal } from "./journal/modals";
 import { exportCsv } from "./journal/export";
-import { ensureBase } from "./journal/bases";
+import { BASES_MIN_VERSION, ensureBase } from "./journal/bases";
 import { PracticeChange, PracticeRecord, applyPractice } from "./journal/practice";
 import { PracticeModal } from "./journal/practice-modal";
 import { AUTO_CHECK_TICK_MS, autoCheckDue, checkAllResolutions } from "./journal/resolver";
@@ -143,7 +143,8 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
     this.addCommand({ id: "new-forecast", name: "New forecast", callback: () => new NewForecastModal(this).open() });
     this.addCommand({ id: "practice", name: "Practice: forecast a resolved question", callback: () => new PracticeModal(this).open() });
     this.addCommand({ id: "open-dashboard", name: "Open forecast dashboard", callback: () => void this.openDashboard() });
-    this.addCommand({
+    // The base uses Group by and column summaries, which Bases gained in Obsidian 1.10.3.
+    if (requireApiVersion(BASES_MIN_VERSION)) this.addCommand({
       id: "open-forecasts-base", name: "Open forecasts base (Bases table view)",
       callback: async () => {
         try {
