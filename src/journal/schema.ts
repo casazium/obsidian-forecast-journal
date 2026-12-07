@@ -91,6 +91,57 @@ export function parseProbability(s: string): number | undefined {
   return p >= 0 && p <= 1 ? p : undefined;
 }
 
+const NUM = String.raw`(\d+(?:\.\d+)?|\.\d+)`;
+const RATIO = new RegExp(String.raw`^${NUM}\s*(?::|\s+to\s+)\s*${NUM}(\s+against)?$`, "i");
+const ONE_IN = new RegExp(String.raw`^${NUM}\s+in\s+${NUM}$`, "i");
+const MONEYLINE = /^([+-])\s*(\d+(?:\.\d+)?)$/;
+const round10 = (x: number) => Math.round(x * 1e10) / 1e10;
+
+/**
+ * Odds as a probability, or undefined if `s` isn't odds:
+ * - "3:1" or "3 to 1": odds in favour (3 for, 1 against) = 75%; "3:1 against" = 25%.
+ * - "1 in 4" = 25% (the first number can't exceed the second).
+ * - American moneyline: "+150" = 40% (the underdog), "-200" = 66.7% (the favourite); at least 100 either way.
+ */
+export function parseOdds(input: string): number | undefined {
+  const s = input.trim();
+  const ratio = RATIO.exec(s);
+  if (ratio) {
+    const a = Number(ratio[1]), b = Number(ratio[2]);
+    if (a + b <= 0) return undefined;
+    return round10((ratio[3] ? b : a) / (a + b));
+  }
+  const oneIn = ONE_IN.exec(s);
+  if (oneIn) {
+    const a = Number(oneIn[1]), b = Number(oneIn[2]);
+    return b > 0 && a <= b ? round10(a / b) : undefined;
+  }
+  const ml = MONEYLINE.exec(s);
+  if (ml) {
+    const n = Number(ml[2]);
+    if (n < 100) return undefined;
+    return round10(ml[1] === "+" ? 100 / (n + 100) : n / (n + 100));
+  }
+  return undefined;
+}
+
+/**
+ * What you type as a forecast: a probability ("35", "35%", "0.35") or odds ("3:1", "1 in 4", "+150").
+ * A leading + or − is only ever moneyline, so "+35" is refused rather than read as 35%.
+ */
+export function parseForecastInput(s: string): number | undefined {
+  const odds = parseOdds(s);
+  if (odds !== undefined) return odds;
+  if (/^\s*[+-]/.test(s)) return undefined;
+  return parseProbability(s);
+}
+
+/** "= 75%" after odds, so you can see how they were read; nothing for a plain probability. */
+export function oddsHint(s: string): string {
+  const p = parseOdds(s);
+  return p === undefined ? "" : `= ${fmtPct(p, 1)}`;
+}
+
 export function fmtPct(p?: number, digits = 0): string {
   if (p === undefined) return "—";
   const v = p * 100;

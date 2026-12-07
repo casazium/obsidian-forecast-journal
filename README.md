@@ -28,6 +28,9 @@ Requires Obsidian 1.8.7 or later. Desktop and mobile.
 - **New forecast** (command palette or the target ribbon icon): paste `kalshi:TICKER`, `polymarket:slug`, `manifold:slug`, or a
   polymarket.com or manifold.markets link (optional), press Enter to look it up (fills question, end date, outcome), enter your probability.
   The market's price at that moment is saved next to yours.
+- **Odds** work wherever you type a probability (New forecast, Update, inline): `3:1` or
+  `3 to 1` (75%), `1:3` or `3:1 against` (25%), `1 in 4` (25%), or a moneyline `+150` (40%) / `-200` (67%). The
+  percentage it works out to shows next to the box. Notes always store a plain probability.
 - **Manifold** questions work like the other markets: yes/no questions only (multiple-choice and numeric
   ones are refused). Manifold trades play money, so its prices are a looser benchmark than Kalshi's or
   Polymarket's, but it covers far more questions. A question its creator cancels, or resolves to a
@@ -100,7 +103,8 @@ Write a forecast anywhere, in any note, as inline code:
 `fc 30% Will the bill pass by June? | polymarket:some-slug | 2027-06-30 | #Politics`
 ```
 Only the probability and question are required; market, date and `#topic` are optional, in any order
-(`30%`, `30` and `0.3` all mean 30%). In Live Preview and Reading view it shows as a chip with a
+(`30%`, `30` and `0.3` all mean 30%). Odds work too, as `fc 3:1 …`, `fc 3:1 against …` or `fc +150 …`
+(not `1 in 4` or `3 to 1`, since `fc 30 in 2027 …` means 30%). In Live Preview and Reading view it shows as a chip with a
 **Save forecast** button (or run **Save inline forecasts in this note**). Saving creates the forecast note,
 snapshots the market price, links back to where you wrote it (`origin`), and rewrites the text to
 `` `fc [[Forecasts/Will the bill pass by June]]` ``, which renders as a live chip: your number, the market

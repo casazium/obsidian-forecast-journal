@@ -37,6 +37,7 @@
 /* ---------- Forecast journal ---------- */
 .fj-modal .fj-wide { width: 22em; max-width: 100%; }
 .fj-modal .fj-narrow { width: 6em; }
+.fj-modal .fj-odds-hint { color: var(--text-muted); font-size: var(--font-ui-small); margin-right: var(--size-4-2); white-space: nowrap; }
 .fj-modal .fj-textarea .setting-item-control textarea { width: 22em; max-width: 100%; }
 .fj-modal .fj-q { font-weight: var(--font-semibold); }
 .fj-info { color: var(--text-muted); font-size: var(--font-ui-small); margin: 0 0 var(--size-4-2); }
@@ -182,3 +183,4 @@ ul.fj-attn.fj-attn > li, ul.fj-attn-reasons.fj-attn-reasons > li { margin-inline
 .fj-attn-title { margin-bottom: var(--size-4-2); }
 .fj-clickable { cursor: pointer; }
 .fj-chip-muted { border-style: dashed; }
+

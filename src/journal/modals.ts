@@ -1,7 +1,7 @@
 import { App, ButtonComponent, DropdownComponent, Modal, Notice, Setting, TFile, TextComponent } from "obsidian";
 import { MarketSpec } from "../types";
 import { MarketInfo, checkResolution, describeMarket, lookup, parseMarketInput, savedMessage } from "./markets";
-import { Forecast, MAX_OPTIONS, evenSplit, fmtPct, parseMultiInput, parseProbability } from "./schema";
+import { Forecast, MAX_OPTIONS, evenSplit, fmtPct, oddsHint, parseForecastInput, parseMultiInput } from "./schema";
 import { createForecast, importForecasts, resolveForecast, resolveMulti, setResolves, updateForecast, updateMulti } from "./store";
 import { ImportError, ImportResult, describeImport, parseImport } from "./importers";
 
@@ -132,11 +132,8 @@ export class NewForecastModal extends Modal {
       t.inputEl.addClass("fj-wide");
     });
 
-    binaryEls.push(new Setting(contentEl).setName("Your probability").setDesc("Chance it resolves YES, e.g. 35 or 35%.")
-      .addText((t) => {
-        t.setPlaceholder("35%").onChange((v) => (this.pInput = v));
-        t.inputEl.addClass("fj-narrow");
-      }).settingEl);
+    binaryEls.push(probabilitySetting(contentEl, "Your probability", "Chance it resolves YES, e.g. 35%, or odds: 3:1, 1 in 4, +150.", "35%",
+      (v) => (this.pInput = v)).settingEl);
     multiEl = contentEl.createDiv();
     multiEl.hide();
 
@@ -229,8 +226,8 @@ export class NewForecastModal extends Modal {
   private async submit() {
     this.errorEl.setText("");
     if (this.multi) return this.submitMulti();
-    const p = parseProbability(this.pInput);
-    if (p === undefined || p <= 0 || p >= 1) { this.errorEl.setText("Enter a probability between 1% and 99%."); return; }
+    const p = parseForecastInput(this.pInput);
+    if (p === undefined || p <= 0 || p >= 1) { this.errorEl.setText("Enter a probability between 1% and 99%, or odds like 3:1."); return; }
     if (!this.question.trim()) { this.errorEl.setText("Enter the question."); return; }
     this.createBtn.setDisabled(true);
     try {
@@ -261,6 +258,19 @@ export class NewForecastModal extends Modal {
   }
 
   onClose() { this.contentEl.empty(); }
+}
+
+/** A probability field that also takes odds, showing what odds work out to ("= 75%") as you type. */
+function probabilitySetting(el: HTMLElement, name: string, desc: string, placeholder: string, onChange: (v: string) => void): Setting {
+  const s = new Setting(el).setName(name).setDesc(desc);
+  let hint!: HTMLElement;
+  s.addText((t) => {
+    t.setPlaceholder(placeholder).onChange((v) => { onChange(v); hint.setText(oddsHint(v)); });
+    t.inputEl.addClass("fj-narrow");
+  });
+  hint = s.controlEl.createSpan({ cls: "fj-odds-hint" });
+  s.controlEl.prepend(hint);
+  return s;
 }
 
 /** A "Resolves on" date input, filled with the current date; empty means no date. */
@@ -297,11 +307,8 @@ export class UpdateForecastModal extends Modal {
       cls: "fj-muted",
       text: `Currently ${fmtPct(this.f.forecast, 1)}${this.f.marketP !== undefined ? ` (market was ${fmtPct(this.f.marketP, 1)} then)` : ""}.`,
     });
-    new Setting(contentEl).setName("New probability").addText((t) => {
-      t.setPlaceholder("e.g. 40%").onChange((v) => (this.pInput = v));
-      t.inputEl.addClass("fj-narrow");
-      window.setTimeout(() => t.inputEl.focus(), 0);
-    });
+    const pSetting = probabilitySetting(contentEl, "New probability", "e.g. 40%, or odds: 3:2, 2 in 5, +150.", "e.g. 40%", (v) => (this.pInput = v));
+    window.setTimeout(() => pSetting.controlEl.querySelector("input")?.focus(), 0);
     new Setting(contentEl).setName("What changed?").addText((t) => {
       t.onChange((v) => (this.note = v));
       t.inputEl.addClass("fj-wide");
@@ -309,8 +316,8 @@ export class UpdateForecastModal extends Modal {
     resolvesField(contentEl, this.f.resolves, (v) => (this.resolves = v));
     const err = contentEl.createDiv({ cls: "fj-error" });
     new Setting(contentEl).addButton((b) => b.setButtonText("Save update").setCta().onClick(async () => {
-      const p = parseProbability(this.pInput);
-      if (p === undefined || p <= 0 || p >= 1) { err.setText("Enter a probability between 1% and 99%."); return; }
+      const p = parseForecastInput(this.pInput);
+      if (p === undefined || p <= 0 || p >= 1) { err.setText("Enter a probability between 1% and 99%, or odds like 3:1."); return; }
       b.setDisabled(true);
       let marketP: number | undefined;
       if (this.f.market) {

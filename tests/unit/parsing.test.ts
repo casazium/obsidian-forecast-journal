@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { parseList, toNum } from "../../src/api";
 import { headline, parseSpec, specKey, type Quote } from "../../src/types";
-import { fmtPct, fromFrontmatter, isDue, nowStamp, parseMarketField, parseProbability, today, truthy } from "../../src/journal/schema";
+import { fmtPct, fromFrontmatter, isDue, nowStamp, oddsHint, parseForecastInput, parseMarketField, parseOdds, parseProbability, today, truthy } from "../../src/journal/schema";
 import { parseMarketInput, specToString } from "../../src/journal/markets";
 import { isInlineForecast, parseInline } from "../../src/journal/inline-parse";
 
@@ -20,6 +20,47 @@ describe("parseProbability", () => {
   for (const input of bad) {
     it(`rejects ${JSON.stringify(input)}`, () => assert.equal(parseProbability(input), undefined));
   }
+});
+
+describe("odds", () => {
+  const good: [string, number][] = [
+    ["3:1", 0.75], ["3 : 1", 0.75], ["3 to 1", 0.75], ["3 TO 1", 0.75], ["1:3", 0.25], ["1:1", 0.5],
+    ["3:1 against", 0.25], ["3 to 1 against", 0.25], ["3:1 AGAINST", 0.25], ["1:3 against", 0.75],
+    ["2.5:1", 0.7142857143], [".5:1.5", 0.25], [" 3:1 ", 0.75],
+    ["1 in 4", 0.25], ["1 IN 4", 0.25], ["3 in 4", 0.75], ["1.5 in 2", 0.75], ["1 in 1", 1], ["0 in 4", 0],
+    ["+150", 0.4], ["-200", 0.6666666667], ["+100", 0.5], ["-100", 0.5], ["+ 150", 0.4], ["+1000", 0.0909090909], ["-150.5", 0.6008],
+    ["0:1", 0], ["1:0", 1],
+  ];
+  for (const [input, want] of good) {
+    it(`reads ${JSON.stringify(input)} as ${want}`, () => {
+      const got = parseOdds(input)!;
+      assert.ok(Math.abs(got - want) < 1e-4, `got ${got}`);
+      assert.equal(parseForecastInput(input), got);
+    });
+  }
+  const notOdds = ["", "35", "35%", "0.35", "3:", ":1", "3:1:2", "3 in", "in 4", "3 of 4", "3/1", "1 in 0", "5 in 4", "0:0", "0 to 0",
+    "+99", "-99.9", "+0", "+", "+-150", "150+", "3:1 for", "against 3:1", "3 : 1 against odds", "a:b", "1e2:1", "-3:1"];
+  for (const input of notOdds) it(`${JSON.stringify(input)} isn't odds`, () => assert.equal(parseOdds(input), undefined));
+
+  it("parseForecastInput falls back to a plain probability", () => {
+    for (const [input, want] of [["35", 0.35], ["35%", 0.35], ["0.35", 0.35], ["1", 0.01]] as const) assert.equal(parseForecastInput(input), want);
+  });
+  it("parseForecastInput refuses a sign that isn't moneyline, rather than reading +35 as 35%", () => {
+    for (const input of ["+35", "+35%", "-5", " -0.3", "+99"]) assert.equal(parseForecastInput(input), undefined, input);
+  });
+  it("parseForecastInput refuses what neither understands", () => {
+    for (const input of ["", "abc", "5 in 4", "150%"]) assert.equal(parseForecastInput(input), undefined, input);
+  });
+  it("frontmatter stays strict: parseProbability doesn't read odds", () => {
+    for (const input of ["3:1", "1 in 4", "+150"]) assert.equal(parseProbability(input), undefined, input);
+  });
+
+  it("oddsHint shows what odds work out to, and nothing for a probability", () => {
+    assert.equal(oddsHint("3:1"), "= 75.0%");
+    assert.equal(oddsHint("-200"), "= 66.7%");
+    assert.equal(oddsHint("1 in 3"), "= 33.3%");
+    for (const input of ["", "35", "35%", "nonsense", "+35"]) assert.equal(oddsHint(input), "", input);
+  });
 });
 
 describe("fmtPct", () => {
@@ -281,6 +322,25 @@ describe("inline forecasts (parseInline)", () => {
   ];
   for (const [raw, p] of probs) it(`${raw} → ${p}`, () => assert.equal((parseInline(raw) as { p: number }).p, p));
 
+  const odds: [string, number, string][] = [
+    ["fc 3:1 Will X?", 0.75, "Will X?"], ["fc 3 : 1 Will X?", 0.75, "Will X?"], ["fc 1:3 against Will X?", 0.75, "Will X?"],
+    ["fc 3:1 Against all odds?", 0.25, "all odds?"], // "against" right after odds always belongs to the odds
+    ["fc +150 Will X?", 0.4, "Will X?"], ["fc -200 Will X?", 0.6666666667, "Will X?"],
+  ];
+  for (const [raw, p, q] of odds) {
+    it(`${raw} reads odds`, () => {
+      const d = parseInline(raw) as { p: number; question: string };
+      assert.ok(Math.abs(d.p - p) < 1e-9);
+      assert.equal(d.question, q);
+    });
+  }
+  it("odds work with the other parts", () =>
+    assert.deepEqual(parseInline("fc 3:1 Will X? | 2027-06-30 | #T"), { kind: "draft", p: 0.75, question: "Will X?", resolves: "2027-06-30", topic: "T" }));
+  it("doesn't take 'N in M' or 'N to M' as odds inline, since the question can start that way", () => {
+    assert.deepEqual(parseInline("fc 30 in 2027 will X?"), { kind: "draft", p: 0.3, question: "in 2027 will X?" });
+    assert.deepEqual(parseInline("fc 40 to 50 people attend?"), { kind: "draft", p: 0.4, question: "to 50 people attend?" });
+  });
+
   it("accepts topic: and Kalshi tickers with dots", () => {
     const d = parseInline("fc 12% Rain? | topic: Weather | KXHIGHNY-26DEC05-B65.5") as { topic: string; market: string };
     assert.equal(d.topic, "Weather");
@@ -299,6 +359,10 @@ describe("inline forecasts (parseInline)", () => {
     ["fc 30%", /Start with a probability/],
     ["fc 30%Q", /Start with a probability/],
     ["fc -5% Q", /Start with a probability/],
+    ["fc +50 Q", /above 0% and below 100%/],
+    ["fc 0:1 Q", /above 0% and below 100%/],
+    ["fc 1:0 Q", /above 0% and below 100%/],
+    ["fc 3:1", /Start with a probability or odds/],
     ["fc 0% Q", /above 0% and below 100%/],
     ["fc 100% Q", /above 0% and below 100%/],
     ["fc 150 Q", /above 0% and below 100%/],
