@@ -19,6 +19,13 @@ import { HistoryPoint, parseHistory, parseStamp, synthesizeHistory } from "./his
  *   resolution_source: kalshi | polymarket | manual
  *   exclude_from_stats: true            # optional: keep out of every score on the dashboard
  *
+ * Multiple choice (no market): `options` lists the answers, `forecast` / `forecast_initial` hold one
+ * probability per option in the same order (summing to 100%), and `result` names the option that won.
+ *
+ *   options: [Alice, Bob, Carol]
+ *   forecast: [0.5, 0.3, 0.2]
+ *   result: Bob
+ *
  * Scoring always pairs `forecast` with `market_p` taken at the same moment, so
  * "you vs the market" compares like with like.
  */
@@ -45,6 +52,15 @@ export interface Forecast {
   origin?: string;
   /** `exclude_from_stats: true`: left out of every score, calibration and breakdown. */
   excluded: boolean;
+  /**
+   * Multiple choice only: the options, your latest and first probability for each (same order, summing
+   * to 1), and the index of the option that won once resolved. `forecast` / `forecastInitial` then hold
+   * the largest of those probabilities, and `result` is unset.
+   */
+  options?: string[];
+  probs?: number[];
+  probsInitial?: number[];
+  winner?: number;
   /** Every committed (you, market) pair, oldest first. Never empty. */
   history: HistoryPoint[];
   /** False when `history` was reconstructed because the note has no `history` field yet. */
@@ -107,9 +123,41 @@ const date = (v: unknown) => {
 export const truthy = (v: unknown): boolean =>
   v === true || v === 1 || (typeof v === "string" && ["true", "yes", "1"].includes(v.trim().toLowerCase()));
 
+/** Most options a multiple-choice question can have (each gets its own colour on the chart). */
+export const MAX_OPTIONS = 8;
+/** Option probabilities may be off 100% by this much (rounding when typed by hand); they're rescaled. */
+export const SUM_TOLERANCE = 0.02;
+
+/** 2 to MAX_OPTIONS distinct (ignoring case), non-empty option names, or undefined. */
+export function parseOptions(v: unknown): string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const names = v.map((x) => (typeof x === "string" || typeof x === "number" ? String(x).trim() : ""));
+  if (names.length < 2 || names.length > MAX_OPTIONS || names.some((n) => !n)) return undefined;
+  return new Set(names.map((n) => n.toLowerCase())).size === names.length ? names : undefined;
+}
+
+/**
+ * One probability per option ("50%", 50 or 0.5 each), summing to 100% within SUM_TOLERANCE, rescaled
+ * to sum exactly to 1. Undefined if the count is wrong, a value is unreadable, or the sum is off.
+ */
+export function parseProbs(v: unknown, n: number): number[] | undefined {
+  if (!Array.isArray(v) || v.length !== n) return undefined;
+  const sumsToOne = (ps: (number | undefined)[]): ps is number[] =>
+    ps.every((p) => p !== undefined) && Math.abs(ps.reduce<number>((a, b) => a + b, 0) - 1) <= SUM_TOLERANCE;
+  let ps = v.map(prob);
+  // Plain numbers in a YAML list, like [50, 30, 20], are percentages.
+  if (!sumsToOne(ps)) ps = v.map((x) => (typeof x === "number" ? prob(x / 100) : prob(x)));
+  if (!sumsToOne(ps)) return undefined;
+  const sum = ps.reduce((a, b) => a + b, 0);
+  return ps.map((p) => Math.round((p / sum) * 1e10) / 1e10);
+}
+
+const isMultiFm = (fm: Record<string, unknown>) => fm.options !== undefined && fm.options !== null;
+
 /** Build a Forecast from frontmatter, or null if this note isn't a (valid) forecast. */
 export function fromFrontmatter(path: string, basename: string, fm: Record<string, unknown> | undefined): Forecast | null {
   if (!fm || (str(fm.type) ?? "").toLowerCase() !== "forecast") return null;
+  if (isMultiFm(fm)) return multiFromFrontmatter(path, basename, fm);
   const forecast = prob(fm.forecast);
   if (forecast === undefined) return null;
   const rawStatus = (str(fm.status) ?? "open").toLowerCase();
@@ -148,6 +196,100 @@ export function fromFrontmatter(path: string, basename: string, fm: Record<strin
     history,
     hasStoredHistory: stored.length > 0,
   };
+}
+
+function multiFromFrontmatter(path: string, basename: string, fm: Record<string, unknown>): Forecast | null {
+  const options = parseOptions(fm.options);
+  if (!options) return null;
+  const probs = parseProbs(fm.forecast, options.length);
+  if (!probs) return null;
+  const probsInitial = parseProbs(fm.forecast_initial, options.length);
+  const rawResult = (str(fm.result) ?? "").trim().toLowerCase();
+  const w = rawResult ? options.findIndex((o) => o.toLowerCase() === rawResult) : -1;
+  const status: Forecast["status"] = (str(fm.status) ?? "").toLowerCase() === "void" ? "void" : w >= 0 ? "resolved" : "open";
+  const created = date(fm.created);
+  const updated = str(fm.updated);
+  // History entries must have one value per option; anything else (a stray yes/no entry) is ignored.
+  const stored = parseHistory(fm.history).filter((h) => h.ps?.length === options.length);
+  let history = stored;
+  if (!history.length) {
+    const t0 = parseStamp(created ?? "") ?? parseStamp(updated ?? ""), t1 = parseStamp(updated ?? "") ?? t0;
+    const pt = (t: number, ps: number[]) => ({ t, p: Math.max(...ps), ps });
+    history = t0 === undefined || t1 === undefined ? [pt(0, probs)]
+      : probsInitial && t1 > t0 && probsInitial.some((p, i) => p !== probs[i]) ? [pt(t0, probsInitial), pt(t1, probs)] : [pt(Math.max(t0, t1), probs)];
+  }
+  return {
+    path,
+    basename,
+    question: str(fm.question) ?? basename,
+    forecast: Math.max(...probs),
+    forecastInitial: probsInitial ? Math.max(...probsInitial) : undefined,
+    created,
+    updated,
+    resolves: date(fm.resolves),
+    topic: str(fm.topic),
+    status,
+    resolvedOn: date(fm.resolved),
+    resolvedAt: parseStamp(str(fm.resolved_at) ?? "") ?? parseStamp(date(fm.resolved) ?? ""),
+    source: str(fm.resolution_source),
+    origin: str(fm.origin),
+    excluded: truthy(fm.exclude_from_stats),
+    history,
+    hasStoredHistory: stored.length > 0,
+    options,
+    probs,
+    ...(probsInitial ? { probsInitial } : {}),
+    ...(status === "resolved" ? { winner: w } : {}),
+  };
+}
+
+/**
+ * The multiple-choice form: option names and typed probabilities ("50", "50%"; blank rows are dropped)
+ * to options and probabilities, or a message saying what to fix. Probabilities must add up to 100%
+ * (within half a point, for rounding).
+ */
+export function parseMultiInput(rows: { name: string; p: string }[]): { options: string[]; probs: number[] } | string {
+  const used = rows.map((r) => ({ name: r.name.trim(), p: r.p.trim() })).filter((r) => r.name || r.p);
+  if (used.length < 2) return "Add at least two options.";
+  if (used.length > MAX_OPTIONS) return `At most ${MAX_OPTIONS} options.`;
+  if (used.some((r) => !r.name)) return "Every option needs a name.";
+  if (new Set(used.map((r) => r.name.toLowerCase())).size !== used.length) return "Each option needs a different name.";
+  const probs: number[] = [];
+  for (const r of used) {
+    // Each one is a percentage, so "0.5" is half a percent, not 50%.
+    const n = Number(r.p.replace(/%$/, "").trim());
+    if (!r.p || !Number.isFinite(n) || n < 0 || n > 100) return `Give "${r.name}" a probability from 0 to 100%.`;
+    probs.push(Math.round(n * 1e8) / 1e10);
+  }
+  const sum = probs.reduce((a, b) => a + b, 0);
+  if (Math.abs(sum - 1) > 0.005) return `The probabilities add up to ${fmtPct(sum, 1)}; they need to add up to 100%.`;
+  return { options: used.map((r) => r.name), probs };
+}
+
+/** n whole percentages that add up to 100, as even as possible ("34", "33", "33"). */
+export function evenSplit(n: number): string[] {
+  const base = Math.floor(100 / n), extra = 100 - base * n;
+  return Array.from({ length: n }, (_, i) => String(base + (i < extra ? 1 : 0)));
+}
+
+/** The option you currently think most likely (first on ties). Multiple choice only. */
+export function leader(f: Forecast): { name: string; p: number } | undefined {
+  if (!f.options || !f.probs) return undefined;
+  let k = 0;
+  f.probs.forEach((p, i) => { if (p > f.probs![k]) k = i; });
+  return { name: f.options[k], p: f.probs[k] };
+}
+
+/** "35%" for yes/no; "Alice 50%" (your most likely option) for multiple choice. */
+export function yourForecastText(f: Forecast, digits = 0): string {
+  const l = leader(f);
+  return l ? `${l.name} ${fmtPct(l.p, digits)}` : fmtPct(f.forecast, digits);
+}
+
+/** "YES" / "NO", or the winning option's name; undefined until resolved. */
+export function outcomeText(f: Forecast): string | undefined {
+  if (f.options) return f.winner !== undefined ? f.options[f.winner] : undefined;
+  return f.result?.toUpperCase();
 }
 
 export function today(): string {

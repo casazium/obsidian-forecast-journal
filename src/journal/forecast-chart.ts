@@ -35,12 +35,136 @@ function stepPath(steps: ChartModel["you"], x: (t: number) => number, y: (p: num
 }
 
 const endWord = (m: ChartModel) =>
-  m.end.kind === "void" ? "Voided" : m.end.kind === "resolved" ? `Resolved ${m.end.result === "yes" ? "YES" : m.end.result === "no" ? "NO" : ""}`.trim() : "";
+  m.end.kind === "void" ? "Voided"
+    : m.end.kind === "resolved" ? `Resolved ${m.end.winner ?? (m.end.result === "yes" ? "YES" : m.end.result === "no" ? "NO" : "")}`.trim() : "";
+
+/** Grid, axis labels and the resolution marker, shared by both charts. */
+function drawFrame(svg: SVGSVGElement, m: ChartModel, x: (t: number) => number, y: (p: number) => number) {
+  for (const v of [0, 0.25, 0.5, 0.75, 1]) {
+    svgEl("line", { x1: L, x2: L + PW, y1: y(v), y2: y(v), class: "fj-grid" }, svg);
+    svgEl("text", { x: L - 6, y: y(v) + 3.5, class: "fj-axis-label", "text-anchor": "end" }, svg).textContent = `${v * 100}%`;
+  }
+  m.ticks.forEach((tk, i) => {
+    const anchor = i === 0 && x(tk.t) - L < 20 ? "start" : "middle";
+    svgEl("text", { x: x(tk.t), y: H - 8, class: "fj-axis-label", "text-anchor": anchor }, svg).textContent = tk.label;
+  });
+  if (m.end.kind !== "now") {
+    svgEl("line", { x1: x(m.end.t), x2: x(m.end.t), y1: T - 2, y2: T + PH, class: "fj-fc-end" }, svg);
+    // Above the plot, so it never sits on a line near 100%.
+    svgEl("text", { x: x(m.end.t), y: T - 6, class: "fj-axis-label", "text-anchor": "end" }, svg).textContent = endWord(m);
+  }
+}
+
+/**
+ * Hover / keyboard: a crosshair that snaps to the nearest stop, and one tooltip (filled by `fill`) for
+ * every series at that time.
+ */
+function attachHover(svg: SVGSVGElement, wrap: HTMLElement, m: ChartModel, x: (t: number) => number, stops: { t: number }[], fill: (tip: HTMLElement, i: number) => void) {
+  const tooltip = wrap.createDiv({ cls: "fj-tooltip" });
+  const cross = svgEl("line", { x1: 0, x2: 0, y1: T, y2: T + PH, class: "fj-fc-cross" }, svg);
+  const hit = svgEl("rect", { x: L, y: T, width: PW, height: PH, class: "fj-hit" }, svg);
+  let active = -1;
+  const show = (i: number) => {
+    active = i;
+    const s = stops[i];
+    cross.setAttribute("x1", String(x(s.t)));
+    cross.setAttribute("x2", String(x(s.t)));
+    cross.addClass("is-visible");
+    tooltip.empty();
+    fill(tooltip, i);
+    const box = svg.getBoundingClientRect(), host = wrap.getBoundingClientRect();
+    const scale = box.width / W;
+    tooltip.setCssStyles({ left: `${box.left - host.left + x(s.t) * scale}px`, top: `${box.top - host.top + T * scale}px` });
+    tooltip.addClass("is-visible");
+  };
+  const hide = () => { active = -1; cross.removeClass("is-visible"); tooltip.removeClass("is-visible"); };
+  const nearest = (clientX: number) => {
+    const box = svg.getBoundingClientRect();
+    const t = m.t0 + (((clientX - box.left) / box.width) * W - L) / PW * (m.t1 - m.t0);
+    let best = 0;
+    stops.forEach((s, i) => { if (Math.abs(s.t - t) < Math.abs(stops[best].t - t)) best = i; });
+    return best;
+  };
+  hit.addEventListener("pointermove", (e) => show(nearest(e.clientX)));
+  hit.addEventListener("pointerleave", hide);
+  svg.addEventListener("blur", hide);
+  svg.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      const dir = e.key === "ArrowRight" ? 1 : -1;
+      show(active < 0 ? (dir > 0 ? 0 : stops.length - 1) : Math.min(stops.length - 1, Math.max(0, active + dir)));
+    } else if (e.key === "Escape") hide();
+  });
+}
+
+/** Long option names are cut short in the end labels (the legend, tooltip and table have them whole). */
+export const shortName = (s: string, max = 11) => (Array.from(s).length > max ? `${Array.from(s).slice(0, max - 1).join("")}…` : s);
+
+/** Multiple choice: one line per option, in a fixed colour order, with direct labels, legend and table. */
+function drawMultiChart(el: HTMLElement, m: ChartModel) {
+  const opts = m.options!;
+  const legend = el.createDiv({ cls: "fj-fc-legend" });
+  opts.forEach((o, i) => {
+    const item = legend.createSpan({ cls: "fj-fc-key" });
+    item.createSpan({ cls: `fj-fc-swatch is-opt-${i}` });
+    item.createSpan({ text: o.name });
+  });
+  legend.createSpan({ cls: "fj-muted fj-fc-note", text: "Each value holds until the next update, as it's scored." });
+
+  const wrap = el.createDiv({ cls: "fj-fc-plot" });
+  const x = (t: number) => L + ((t - m.t0) / (m.t1 - m.t0)) * PW;
+  const y = (p: number) => T + (1 - p) * PH;
+  const svg = svgEl("svg", {
+    viewBox: `0 0 ${W} ${H}`, class: "fj-svg", role: "img", tabindex: 0,
+    "aria-label": `Your probability for each of ${opts.length} options over time, ${m.points.length} update${m.points.length === 1 ? "" : "s"}. Use the arrow keys to step through them; the table below has every value.`,
+  });
+  wrap.appendChild(svg);
+  drawFrame(svg, m, x, y);
+
+  // Later options first, so the first option sits on top where lines overlap.
+  for (let i = opts.length - 1; i >= 0; i--) svgEl("path", { d: stepPath(opts[i].steps, x, y), class: `fj-fc-line is-opt-${i}` }, svg);
+  for (let i = opts.length - 1; i >= 0; i--) {
+    for (const pt of m.points) svgEl("circle", { cx: x(pt.t), cy: y(pt.ps![i]), r: 4, class: `fj-fc-dot is-opt-${i}` }, svg);
+  }
+
+  const last = m.points[m.points.length - 1].ps!;
+  const ys = spreadLabels(last.map((p) => y(p)), 13, T + 4, T + PH);
+  opts.forEach((o, i) => {
+    svgEl("text", { x: L + PW + 8, y: ys[i] + 4, class: "fj-fc-label" }, svg).textContent = `${shortName(o.name)} ${fmtPct(last[i])}`;
+  });
+
+  attachHover(svg, wrap, m, x, m.points, (tip, i) => {
+    tip.createDiv({ cls: "fj-fc-tip-head", text: `${stamp(m.points[i].t)} · ${i === 0 ? "First forecast" : "Update"}` });
+    opts.forEach((o, k) => {
+      const r = tip.createDiv({ cls: "fj-fc-tip-row" });
+      r.createSpan({ cls: `fj-fc-swatch is-opt-${k}` });
+      r.createSpan({ text: `${o.name} ${fmtPct(m.points[i].ps![k])}` });
+    });
+  });
+
+  const details = el.createEl("details", { cls: "fj-fc-table" });
+  details.createEl("summary", { text: "Table" });
+  const table = details.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
+  const hr = table.createEl("thead").createEl("tr");
+  for (const h of ["When", ...opts.map((o) => o.name)]) hr.createEl("th", { text: h });
+  const tb = table.createEl("tbody");
+  for (const p of m.points) {
+    const tr = tb.createEl("tr");
+    tr.createEl("td", { text: stamp(p.t), cls: "fj-num" });
+    for (const v of p.ps!) tr.createEl("td", { text: fmtPct(v, 1), cls: "fj-num" });
+  }
+  if (m.end.kind !== "now") {
+    const tr = tb.createEl("tr", { cls: "fj-muted" });
+    tr.createEl("td", { text: stamp(m.end.t), cls: "fj-num" });
+    tr.createEl("td", { text: endWord(m), attr: { colspan: String(opts.length) } });
+  }
+}
 
 /** Draw the chart for `model` into `el` (emptied first). Pure DOM; no Obsidian state. */
 export function drawForecastChart(el: HTMLElement, m: ChartModel) {
   el.empty();
   el.addClass("fj-fc");
+  if (m.options) { drawMultiChart(el, m); return; }
 
   const legend = el.createDiv({ cls: "fj-fc-legend" });
   for (const [cls, name] of [["is-you", "You"], ["is-market", "Market"]] as const) {
@@ -57,7 +181,6 @@ export function drawForecastChart(el: HTMLElement, m: ChartModel) {
   legend.createSpan({ cls: "fj-muted fj-fc-note", text: "Each value holds until the next update, as it's scored." });
 
   const wrap = el.createDiv({ cls: "fj-fc-plot" });
-  const tooltip = wrap.createDiv({ cls: "fj-tooltip" });
   const x = (t: number) => L + ((t - m.t0) / (m.t1 - m.t0)) * PW;
   const y = (p: number) => T + (1 - p) * PH;
 
@@ -66,21 +189,7 @@ export function drawForecastChart(el: HTMLElement, m: ChartModel) {
     "aria-label": `Your forecast and the market over time, ${m.points.length} update${m.points.length === 1 ? "" : "s"}. Use the arrow keys to step through them; the table below has every value.`,
   });
   wrap.appendChild(svg);
-
-  for (const v of [0, 0.25, 0.5, 0.75, 1]) {
-    svgEl("line", { x1: L, x2: L + PW, y1: y(v), y2: y(v), class: "fj-grid" }, svg);
-    svgEl("text", { x: L - 6, y: y(v) + 3.5, class: "fj-axis-label", "text-anchor": "end" }, svg).textContent = `${v * 100}%`;
-  }
-  m.ticks.forEach((tk, i) => {
-    const anchor = i === 0 && x(tk.t) - L < 20 ? "start" : "middle";
-    svgEl("text", { x: x(tk.t), y: H - 8, class: "fj-axis-label", "text-anchor": anchor }, svg).textContent = tk.label;
-  });
-
-  if (m.end.kind !== "now") {
-    svgEl("line", { x1: x(m.end.t), x2: x(m.end.t), y1: T - 2, y2: T + PH, class: "fj-fc-end" }, svg);
-    // Above the plot, so it never sits on a line near 100%.
-    svgEl("text", { x: x(m.end.t), y: T - 6, class: "fj-axis-label", "text-anchor": "end" }, svg).textContent = endWord(m);
-  }
+  drawFrame(svg, m, x, y);
 
   // Lines under markers; market first so yours sits on top where they meet.
   if (m.market.length) svgEl("path", { d: stepPath(m.market, x, y), class: "fj-fc-line is-market" }, svg);
@@ -106,16 +215,8 @@ export function drawForecastChart(el: HTMLElement, m: ChartModel) {
     t: p.t, you: p.you, market: p.market, note: i === 0 ? "First forecast" : "Update",
   }));
   if (m.observed) stops.push({ t: m.observed.t, market: m.observed.p, note: "Market at the last background check" });
-  const cross = svgEl("line", { x1: 0, x2: 0, y1: T, y2: T + PH, class: "fj-fc-cross" }, svg);
-  const hit = svgEl("rect", { x: L, y: T, width: PW, height: PH, class: "fj-hit" }, svg);
-  let active = -1;
-  const show = (i: number) => {
-    active = i;
+  attachHover(svg, wrap, m, x, stops, (tooltip, i) => {
     const s = stops[i];
-    cross.setAttribute("x1", String(x(s.t)));
-    cross.setAttribute("x2", String(x(s.t)));
-    cross.addClass("is-visible");
-    tooltip.empty();
     tooltip.createDiv({ cls: "fj-fc-tip-head", text: `${stamp(s.t)} · ${s.note}` });
     const row = (cls: string, name: string, v?: number) => {
       const r = tooltip.createDiv({ cls: "fj-fc-tip-row" });
@@ -126,28 +227,6 @@ export function drawForecastChart(el: HTMLElement, m: ChartModel) {
     const youNow = s.you ?? m.points[pointAt(m.points, s.t)].you;
     row("is-you", "You", youNow);
     if (m.market.length || m.observed) row("is-market", "Market", s.market);
-    const box = svg.getBoundingClientRect(), host = wrap.getBoundingClientRect();
-    const scale = box.width / W;
-    tooltip.setCssStyles({ left: `${box.left - host.left + x(s.t) * scale}px`, top: `${box.top - host.top + T * scale}px` });
-    tooltip.addClass("is-visible");
-  };
-  const hide = () => { active = -1; cross.removeClass("is-visible"); tooltip.removeClass("is-visible"); };
-  const nearest = (clientX: number) => {
-    const box = svg.getBoundingClientRect();
-    const t = m.t0 + (((clientX - box.left) / box.width) * W - L) / PW * (m.t1 - m.t0);
-    let best = 0;
-    stops.forEach((s, i) => { if (Math.abs(s.t - t) < Math.abs(stops[best].t - t)) best = i; });
-    return best;
-  };
-  hit.addEventListener("pointermove", (e) => show(nearest(e.clientX)));
-  hit.addEventListener("pointerleave", hide);
-  svg.addEventListener("blur", hide);
-  svg.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-      e.preventDefault();
-      const dir = e.key === "ArrowRight" ? 1 : -1;
-      show(active < 0 ? (dir > 0 ? 0 : stops.length - 1) : Math.min(stops.length - 1, Math.max(0, active + dir)));
-    } else if (e.key === "Escape") hide();
   });
 
   renderTable(el.createEl("details", { cls: "fj-fc-table" }), m.points, m);

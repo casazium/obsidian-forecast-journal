@@ -1,15 +1,17 @@
 import { App, TFile, normalizePath } from "obsidian";
 import { stamp } from "./history";
 import { specToString } from "./markets";
-import { Forecast, today } from "./schema";
+import { Forecast, outcomeText, today } from "./schema";
 import { ScoringMode, scoreOne } from "./scoring";
 import { toCsv } from "./csv";
 
 /** Probabilities in the CSV are fractions (0.35), rounded to 4 places; scores to 4 places. */
 const p4 = (x: number | undefined) => (x === undefined ? undefined : Math.round(x * 10000) / 10000);
+/** Multiple choice: one probability per option, in `options` order, separated by "; ". */
+const list = (ps: number[] | undefined) => ps?.map((p) => p4(p)).join("; ");
 
 export const FORECAST_COLUMNS = [
-  "question", "file", "topic", "market", "outcome", "status", "result", "created", "resolves", "resolved",
+  "question", "file", "topic", "options", "market", "outcome", "status", "result", "created", "resolves", "resolved",
   "forecast", "market_p", "forecast_initial", "market_p_initial", "updates", "your_brier", "market_brier",
   "your_log_score", "market_log_score", "excluded",
 ] as const;
@@ -17,16 +19,18 @@ export const FORECAST_COLUMNS = [
 export const HISTORY_COLUMNS = ["question", "file", "time", "you", "market"] as const;
 
 /**
- * One row per forecast. Scores follow the scoring mode (time-weighted or latest), are blank until it
+ * One row per forecast. Multiple choice: `options` lists them ("; " between), `forecast` and
+ * `forecast_initial` give one probability per option in the same order, and `result` is the winner.
+ * Scores follow the scoring mode (time-weighted or latest), are blank until it
  * resolves YES/NO, and are given even for excluded forecasts (the `excluded` column says which).
  */
 export function forecastTable(all: Forecast[], mode: ScoringMode): (string | number | undefined)[][] {
   const rows = [...all].sort((a, b) => (a.created ?? "").localeCompare(b.created ?? "") || a.path.localeCompare(b.path)).map((f) => {
     const s = scoreOne(f, mode);
     return [
-      f.question, f.path, f.topic, f.market ? specToString(f.market) : undefined, f.market?.outcome, f.status, f.result,
-      f.created, f.resolves, f.resolvedOn,
-      p4(f.forecast), p4(f.marketP), p4(f.forecastInitial), p4(f.marketPInitial), f.history.filter((h) => h.t > 0).length,
+      f.question, f.path, f.topic, f.options?.join("; "), f.market ? specToString(f.market) : undefined, f.market?.outcome, f.status,
+      f.options ? outcomeText(f) : f.result, f.created, f.resolves, f.resolvedOn,
+      f.options ? list(f.probs) : p4(f.forecast), p4(f.marketP), f.options ? list(f.probsInitial) : p4(f.forecastInitial), p4(f.marketPInitial), f.history.filter((h) => h.t > 0).length,
       p4(s?.you), p4(s?.market), p4(s?.logYou), p4(s?.logMarket), f.excluded ? "yes" : "",
     ];
   });
@@ -37,7 +41,7 @@ export function forecastTable(all: Forecast[], mode: ScoringMode): (string | num
 export function historyTable(all: Forecast[]): (string | number | undefined)[][] {
   const rows: (string | number | undefined)[][] = [];
   for (const f of [...all].sort((a, b) => a.path.localeCompare(b.path))) {
-    for (const h of f.history) if (h.t > 0) rows.push([f.question, f.path, stamp(h.t), p4(h.p), p4(h.m)]);
+    for (const h of f.history) if (h.t > 0) rows.push([f.question, f.path, stamp(h.t), h.ps ? list(h.ps) : p4(h.p), p4(h.m)]);
   }
   return [[...HISTORY_COLUMNS], ...rows];
 }

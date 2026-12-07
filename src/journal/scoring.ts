@@ -1,7 +1,15 @@
+import { HistoryPoint } from "./history";
 import { Forecast } from "./schema";
 
 /** Brier score: (p - outcome)^2. 0 is perfect, 0.25 is a coin flip at 50%, lower is better. */
 export const brier = (p: number, yes: boolean) => (p - (yes ? 1 : 0)) ** 2;
+
+/**
+ * Multiple-choice Brier: ½ · Σ (p_i − o_i)² over the options, where o is 1 for the option that won.
+ * Halved so it's on the same 0–1 scale as the yes/no Brier above (with two options they're equal), and
+ * the two can be averaged together. Spreading evenly over n options scores ½(1 − 1/n).
+ */
+export const mcBrier = (ps: number[], winner: number) => ps.reduce((a, p, i) => a + (p - (i === winner ? 1 : 0)) ** 2, 0) / 2;
 
 /** Probabilities are clamped to this range for the log score, so one 0% or 100% miss can't score infinity. */
 export const LOG_CLAMP = 0.01;
@@ -31,6 +39,23 @@ export type ScoringMode = "time" | "latest";
 
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : undefined);
 
+/**
+ * Scores of one history point once the forecast has resolved: yes/no by `yes`, multiple choice by the
+ * forecast's winning option. Multiple choice never has a market price.
+ */
+function pointScores(f: Forecast, pt: HistoryPoint, yes: boolean) {
+  if (f.options && pt.ps && f.winner !== undefined) {
+    return { you: mcBrier(pt.ps, f.winner), log: logLoss(pt.ps[f.winner], true), market: undefined, marketLog: undefined };
+  }
+  return {
+    you: brier(pt.p, yes), log: logLoss(pt.p, yes),
+    market: pt.m !== undefined ? brier(pt.m, yes) : undefined, marketLog: pt.m !== undefined ? logLoss(pt.m, yes) : undefined,
+  };
+}
+
+/** A (probability, happened) pair for calibration: a yes/no forecast is one, each option of a multiple-choice one another. */
+export interface CalPair { p: number; yes: boolean }
+
 export interface TimeWeighted {
   /** Time-weighted mean Brier for you. */
   you: number;
@@ -39,8 +64,10 @@ export interface TimeWeighted {
   /** Time-weighted mean log loss for you, and for the market on the same intervals. */
   logYou: number;
   logMarket?: number;
-  /** Time-weighted mean of your probability (used for calibration in "time" mode). */
+  /** Time-weighted mean of your probability (used for calibration in "time" mode); multiple choice: of the winner's. */
   meanP: number;
+  /** Multiple choice: time-weighted mean of each option's probability. */
+  meanPs?: number[];
   /** How many forecast points contributed. */
   points: number;
 }
@@ -50,7 +77,7 @@ export interface TimeWeighted {
  * last one until resolution. Scores are averaged over that time, so a late correction only counts
  * for the time it was in force, and the market is judged on exactly the same intervals.
  */
-export function timeWeighted(f: Forecast, yes: boolean): TimeWeighted {
+export function timeWeighted(f: Forecast, yes = false): TimeWeighted {
   const h = [...f.history].sort((a, b) => a.t - b.t);
   const lastT = h[h.length - 1].t;
   const end = Math.max(f.resolvedAt ?? lastT, lastT);
@@ -59,27 +86,35 @@ export function timeWeighted(f: Forecast, yes: boolean): TimeWeighted {
   // Zero total duration (e.g. created and resolved in the same minute): fall back to the latest point.
   const w = total > 0 ? weights.map((x) => x / total) : h.map((_, i) => (i === h.length - 1 ? 1 : 0));
   const sum = (fn: (i: number) => number) => w.reduce((acc, wi, i) => acc + wi * fn(i), 0);
-  const allMarket = h.every((pt) => pt.m !== undefined);
+  const sc = h.map((pt) => pointScores(f, pt, yes));
+  const allMarket = sc.every((x) => x.market !== undefined);
+  const multi = f.options && f.winner !== undefined && h.every((pt) => pt.ps);
   return {
-    you: sum((i) => brier(h[i].p, yes)),
-    market: allMarket ? sum((i) => brier(h[i].m!, yes)) : undefined,
-    logYou: sum((i) => logLoss(h[i].p, yes)),
-    logMarket: allMarket ? sum((i) => logLoss(h[i].m!, yes)) : undefined,
-    meanP: sum((i) => h[i].p),
+    you: sum((i) => sc[i].you),
+    market: allMarket ? sum((i) => sc[i].market!) : undefined,
+    logYou: sum((i) => sc[i].log),
+    logMarket: allMarket ? sum((i) => sc[i].marketLog!) : undefined,
+    meanP: multi ? sum((i) => h[i].ps![f.winner!]) : sum((i) => h[i].p),
+    ...(multi ? { meanPs: f.options!.map((_, k) => sum((i) => h[i].ps![k])) } : {}),
     points: h.length,
   };
 }
 
 export interface ScoredForecast {
   f: Forecast;
+  /** Yes/no: whether it resolved YES. Multiple choice: always false (see `outcome`). */
   yes: boolean;
+  /** "Yes" / "No", or the winning option. */
+  outcome: string;
+  /** Calibration pairs under the active mode: one for yes/no, one per option for multiple choice. */
+  pairs: CalPair[];
   /** Score under the active mode. */
   you: number;
   market?: number;
   /** Log loss under the active mode. */
   logYou: number;
   logMarket?: number;
-  /** Probability used for calibration under the active mode. */
+  /** Your probability under the active mode: of YES, or of the option that won. */
   p: number;
   latest: { you: number; market?: number; logYou: number; logMarket?: number };
   time: TimeWeighted;
@@ -148,7 +183,7 @@ export interface Breakdown {
   withinBin: number;
 }
 
-export function breakdown(scored: ScoredForecast[], bins: CalibrationBin[]): Breakdown | undefined {
+export function breakdown(scored: CalPair[], bins: CalibrationBin[]): Breakdown | undefined {
   const n = scored.length;
   if (!n) return undefined;
   const baseRate = scored.filter((s) => s.yes).length / n;
@@ -200,24 +235,25 @@ export function horizonParts(f: Forecast, yes: boolean, mode: ScoringMode): Hori
   const lastT = h[h.length - 1].t;
   const end = Math.max(f.resolvedAt ?? lastT, lastT);
   const last = h[h.length - 1];
-  const latestOnly = (): HorizonPart[] => [{
-    bucket: horizonBucket(end - lastT), you: brier(last.p, yes),
-    ...(last.m !== undefined ? { market: brier(last.m, yes) } : {}),
-  }];
+  const latestOnly = (): HorizonPart[] => {
+    const sc = pointScores(f, last, yes);
+    return [{ bucket: horizonBucket(end - lastT), you: sc.you, ...(sc.market !== undefined ? { market: sc.market } : {}) }];
+  };
   if (mode === "latest" || end - h[0].t <= 0) return latestOnly();
 
   const acc = HORIZONS.map(() => ({ w: 0, you: 0, market: 0, marketOk: true }));
   h.forEach((pt, i) => {
     const a = pt.t, b = i + 1 < h.length ? h[i + 1].t : end;
+    const sc = pointScores(f, pt, yes);
     HORIZONS.forEach((hz, k) => {
       // Bucket k covers times in [end − to, end − from).
       const w = Math.min(b, end - hz.from) - Math.max(a, end - hz.to);
       if (w <= 0) return;
       const x = acc[k];
       x.w += w;
-      x.you += w * brier(pt.p, yes);
-      if (pt.m === undefined) x.marketOk = false;
-      else x.market += w * brier(pt.m, yes);
+      x.you += w * sc.you;
+      if (sc.market === undefined) x.marketOk = false;
+      else x.market += w * sc.market;
     });
   });
   return acc.flatMap((x, bucket) => (x.w > 0
@@ -281,7 +317,9 @@ export interface Summary {
 }
 
 export function scoreOne(f: Forecast, mode: ScoringMode): ScoredForecast | null {
-  if (f.status !== "resolved" || !f.result) return null;
+  if (f.status !== "resolved") return null;
+  if (f.options) return scoreMulti(f, mode);
+  if (!f.result) return null;
   const yes = f.result === "yes";
   const m = f.marketP;
   const latest = {
@@ -292,7 +330,20 @@ export function scoreOne(f: Forecast, mode: ScoringMode): ScoredForecast | null 
   const active = mode === "time"
     ? { you: time.you, market: time.market, logYou: time.logYou, logMarket: time.logMarket, p: time.meanP }
     : { ...latest, p: f.forecast };
-  return { f, yes, latest, time, ...active };
+  return { f, yes, outcome: yes ? "Yes" : "No", pairs: [{ p: active.p, yes }], latest, time, ...active };
+}
+
+function scoreMulti(f: Forecast, mode: ScoringMode): ScoredForecast | null {
+  const w = f.winner, probs = f.probs;
+  if (w === undefined || !probs) return null;
+  const latest = { you: mcBrier(probs, w), logYou: logLoss(probs[w], true) };
+  const time = timeWeighted(f);
+  const ps = mode === "time" && time.meanPs ? time.meanPs : probs;
+  const active = mode === "time" ? { you: time.you, logYou: time.logYou, p: time.meanP } : { ...latest, p: probs[w] };
+  return {
+    f, yes: false, outcome: f.options![w], pairs: ps.map((p, i) => ({ p, yes: i === w })),
+    latest, time, ...active,
+  };
 }
 
 export function summarize(everything: Forecast[], mode: ScoringMode = "time", binCount = 10): Summary {
@@ -303,10 +354,11 @@ export function summarize(everything: Forecast[], mode: ScoringMode = "time", bi
   const marketH2H = mean(h2h.map((s) => s.market!));
   const EPS = 1e-9;
 
+  const pairs = scored.flatMap((s) => s.pairs);
   const bins: CalibrationBin[] = [];
   for (let i = 0; i < binCount; i++) {
     const lo = i / binCount, hi = (i + 1) / binCount;
-    const inBin = scored.filter((s) => s.p >= lo && (i === binCount - 1 ? s.p <= hi : s.p < hi));
+    const inBin = pairs.filter((s) => s.p >= lo && (i === binCount - 1 ? s.p <= hi : s.p < hi));
     if (!inBin.length) continue;
     const hits = inBin.filter((s) => s.yes).length;
     const ci = wilson(hits, inBin.length);
@@ -342,7 +394,7 @@ export function summarize(everything: Forecast[], mode: ScoringMode = "time", bi
     logAll: mean(scored.map((s) => s.logYou)),
     logH2H: mean(h2h.map((s) => s.logYou)),
     marketLogH2H: mean(h2h.map((s) => s.logMarket!)),
-    breakdown: breakdown(scored, bins),
+    breakdown: breakdown(pairs, bins),
     wins: h2h.filter((s) => s.you < s.market! - EPS).length,
     losses: h2h.filter((s) => s.you > s.market! + EPS).length,
     bins,

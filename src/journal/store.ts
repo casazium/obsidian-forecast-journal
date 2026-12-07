@@ -1,9 +1,9 @@
 import { App, TFile, normalizePath, stringifyYaml } from "obsidian";
 import { MarketSpec } from "../types";
-import { brier, timeWeighted } from "./scoring";
+import { brier, mcBrier, timeWeighted } from "./scoring";
 import { HistoryPoint, formatPoint, parseHistory, stamp, synthesizeHistory } from "./history";
 import { ImportSource, ImportedForecast } from "./importers";
-import { Forecast, fmtPct, fromFrontmatter, nowStamp, today } from "./schema";
+import { Forecast, MAX_OPTIONS, fmtPct, fromFrontmatter, nowStamp, today } from "./schema";
 import { specToString } from "./markets";
 
 export function listForecasts(app: App): Forecast[] {
@@ -45,16 +45,21 @@ async function uniquePath(app: App, folder: string, name: string): Promise<strin
   }
 }
 
-function logLine(kind: string, you?: number, market?: number, note?: string): string {
+function logLine(kind: string, you?: number | number[], market?: number, note?: string): string {
   const parts = [nowStamp(), kind];
-  if (you !== undefined) parts.push(`me ${fmtPct(you, 1)}`);
+  if (Array.isArray(you)) parts.push(`me ${you.map((p) => fmtPct(p, 1)).join(" / ")}`);
+  else if (you !== undefined) parts.push(`me ${fmtPct(you, 1)}`);
   if (market !== undefined) parts.push(`market ${fmtPct(market, 1)}`);
   return `- ${parts.join(" · ")}${note ? ` — ${note}` : ""}`;
 }
 
 export interface NewForecast {
   question: string;
+  /** Yes/no: your probability of YES. Ignored for multiple choice (give `options` and `probs`). */
   forecast: number;
+  /** Multiple choice: the options and one probability each, summing to 1. No market. */
+  options?: string[];
+  probs?: number[];
   market?: MarketSpec;
   marketP?: number;
   resolves?: string;
@@ -66,8 +71,27 @@ export interface NewForecast {
 
 const point = (p: number, m?: number): string =>
   formatPoint({ t: Date.now(), p: round(p), ...(m !== undefined ? { m: round(m) } : {}) });
+const multiPoint = (ps: number[]): string => formatPoint({ t: Date.now(), p: Math.max(...ps), ps });
+
+/**
+ * Option probabilities rounded to 4 places, nudging the largest so they still sum to exactly 1
+ * (0.3333 × 3 would otherwise be 0.9999). Throws unless they're a valid multiple-choice forecast.
+ */
+export function roundProbs(options: string[], probs: number[]): number[] {
+  if (options.length < 2 || options.length > MAX_OPTIONS) throw new Error(`A multiple-choice question needs 2 to ${MAX_OPTIONS} options.`);
+  if (options.some((o) => !o.trim())) throw new Error("Every option needs a name.");
+  if (new Set(options.map((o) => o.trim().toLowerCase())).size !== options.length) throw new Error("Each option needs a different name.");
+  if (probs.length !== options.length || probs.some((p) => !(p >= 0 && p <= 1))) throw new Error("Give each option a probability from 0% to 100%.");
+  const sum = probs.reduce((a, b) => a + b, 0);
+  if (Math.abs(sum - 1) > 0.005) throw new Error(`The probabilities add up to ${fmtPct(sum, 1)}; they need to add up to 100%.`);
+  const r = probs.map((p) => round(p / sum));
+  const k = r.indexOf(Math.max(...r));
+  r[k] = round(r[k] + 1 - r.reduce((a, b) => a + b, 0));
+  return r;
+}
 
 export async function createForecast(app: App, folder: string, d: NewForecast): Promise<TFile> {
+  if (d.options) return createMulti(app, folder, d);
   const fm: Record<string, unknown> = {
     type: "forecast",
     question: d.question,
@@ -107,6 +131,39 @@ export async function createForecast(app: App, folder: string, d: NewForecast): 
   return app.vault.create(path, `---\n${stringifyYaml(fm)}---\n\n${body}`);
 }
 
+async function createMulti(app: App, folder: string, d: NewForecast): Promise<TFile> {
+  const options = d.options!.map((o) => o.trim());
+  const probs = roundProbs(options, d.probs ?? []);
+  const fm: Record<string, unknown> = {
+    type: "forecast",
+    question: d.question,
+    options,
+    forecast: probs,
+    forecast_initial: probs,
+    created: today(),
+    updated: nowStamp(),
+    ...(d.resolves ? { resolves: d.resolves } : {}),
+    ...(d.topic ? { topic: d.topic } : {}),
+    ...(d.origin ? { origin: d.origin } : {}),
+    status: "open",
+    history: [multiPoint(probs)],
+  };
+  const body = [
+    "```forecast-chart", "```", "",
+    "## Reasoning",
+    d.reasoning?.trim() || "- ",
+    "",
+    "## What would change my mind",
+    "- ",
+    "",
+    "## Log",
+    logLine("created", probs),
+    "",
+  ].join("\n");
+  const path = await uniquePath(app, folder, sanitizeName(d.question));
+  return app.vault.create(path, `---\n${stringifyYaml(fm)}---\n\n${body}`);
+}
+
 /** Keep a note's own line endings (CRLF on some Windows setups) when we write to it. */
 export const eolOf = (text: string): string => (text.includes("\r\n") ? "\r\n" : "\n");
 
@@ -137,6 +194,7 @@ async function currentHistory(app: App, file: TFile, fm: Record<string, unknown>
 }
 
 export async function updateForecast(app: App, file: TFile, p: number, marketP: number | undefined, note?: string) {
+  if (forecastForFile(app, file)?.options) throw new Error("This is a multiple-choice forecast: update each option's probability.");
   const fmNow = app.metadataCache.getFileCache(file)?.frontmatter ?? {};
   const prior = await currentHistory(app, file, fmNow);
   await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
@@ -151,6 +209,7 @@ export async function updateForecast(app: App, file: TFile, p: number, marketP: 
 
 export async function resolveForecast(app: App, file: TFile, result: "yes" | "no" | "void", source: string) {
   const f = forecastForFile(app, file);
+  if (f?.options) throw new Error("This is a multiple-choice forecast: resolve it to one of its options.");
   await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
     if (result === "void") { fm.status = "void"; delete fm.result; }
     else { fm.status = "resolved"; fm.result = result; }
@@ -174,12 +233,56 @@ export async function resolveForecast(app: App, file: TFile, result: "yes" | "no
   if (tw.points > 1) {
     lines.push(`- Brier, averaged over time (${tw.points} forecasts, each counted for as long as it stood): you ${tw.you.toFixed(3)}${tw.market !== undefined ? ` · market ${tw.market.toFixed(3)}` : ""}.${verdictOf(tw.you, tw.market)}`);
   }
+  await appendReview(app, file, lines);
+}
+
+/** Adds the `## Review` section (once: never a second one). */
+async function appendReview(app: App, file: TFile, lines: string[]) {
   lines.push("- What did I get right?", "- What did I miss?");
   await app.vault.process(file, (text) => {
     if (/^## Review\s*$/m.test(text)) return text;
     const eol = eolOf(text);
     return `${text.replace(/\s*$/, "")}${eol}${eol}## Review${eol}${lines.join(eol)}${eol}`;
   });
+}
+
+/** A multiple-choice forecast's new probabilities (one per option, summing to 1). */
+export async function updateMulti(app: App, file: TFile, probs: number[], note?: string) {
+  const f = forecastForFile(app, file);
+  if (!f?.options) throw new Error("Not a multiple-choice forecast.");
+  const ps = roundProbs(f.options, probs);
+  const prior = f.history.filter((h) => h.t > 0);
+  await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+    fm.history = [...prior.map(formatPoint), multiPoint(ps)];
+    fm.forecast = ps;
+    fm.updated = nowStamp();
+  });
+  await appendToSection(app, file, "## Log", logLine("updated", ps, undefined, note));
+}
+
+/** Resolve a multiple-choice forecast to the option at `winner`, or void it. */
+export async function resolveMulti(app: App, file: TFile, winner: number | "void", source: string) {
+  const f = forecastForFile(app, file);
+  if (!f?.options || !f.probs) throw new Error("Not a multiple-choice forecast.");
+  if (winner !== "void" && !(Number.isInteger(winner) && winner >= 0 && winner < f.options.length)) throw new Error("No such option.");
+  const name = winner === "void" ? undefined : f.options[winner];
+  await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+    if (name === undefined) { fm.status = "void"; delete fm.result; }
+    else { fm.status = "resolved"; fm.result = name; }
+    fm.resolved = today();
+    fm.resolved_at = nowStamp();
+    fm.resolution_source = source;
+  });
+  await appendToSection(app, file, "## Log", logLine(`resolved ${name ?? "VOID"} (${source})`));
+  if (winner === "void") return;
+  const resolved = { ...f, status: "resolved" as const, winner, resolvedAt: Date.now() };
+  const tw = timeWeighted(resolved);
+  const lines = [
+    `- Resolved **${name}** on ${today()}. Your last forecast gave it ${fmtPct(f.probs[winner], 1)} (${f.options.map((o, i) => `${o} ${fmtPct(f.probs![i], 1)}`).join(", ")}).`,
+    `- Brier, last forecast: ${mcBrier(f.probs, winner).toFixed(3)} (lower is better; spreading evenly over the ${f.options.length} options would score ${(0.5 * (1 - 1 / f.options.length)).toFixed(3)}).`,
+  ];
+  if (tw.points > 1) lines.push(`- Brier, averaged over time (${tw.points} forecasts, each counted for as long as it stood): ${tw.you.toFixed(3)}.`);
+  await appendReview(app, file, lines);
 }
 
 /** Leave a forecast out of every score (or put it back), and log the change. */

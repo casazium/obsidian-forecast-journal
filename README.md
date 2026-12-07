@@ -41,6 +41,31 @@ Requires Obsidian 1.8.7 or later. Desktop and mobile.
   (+ table), per-topic and time-to-resolution breakdowns, open forecasts with live market price, resolved list.
   Any note can embed it with a ```` ```forecasts ```` block. Live prices: ```` ```market ```` blocks.
 
+### Multiple-choice questions
+
+For questions with one answer out of several ("Who wins the primary?"), set **Kind** to *Multiple
+choice* in **New forecast**: name 2 to 8 options and give each a probability (they must add up to 100%;
+*Split evenly* is a start). **Update** asks for every option's new probability, **Resolve** for the
+option that happened (or Void). They can't link a market and aren't available as inline `fc` forecasts.
+
+In the note, `options` lists the answers and `forecast` one probability per option in the same order;
+`result` is the winning option's name:
+```yaml
+options: [Alice, Bob, Carol]
+forecast: [0.5, 0.3, 0.2]
+history:
+  - "2026-12-06 11:04 · me 50% / 30% / 20%"
+result: Bob
+```
+Hand-edited probabilities may be off 100% by up to 2 points (they're rescaled); a note whose
+probabilities don't fit its options is ignored until fixed.
+
+Scoring: Brier is `½ · Σ (p − outcome)²` over the options, which is the same 0–1 scale as yes/no Brier
+(with two options it's identical), so both kinds average together. Spreading evenly over n options
+scores `½(1 − 1/n)`. The log score is `−ln(probability you gave the winner)`. In the calibration chart and
+the Brier breakdown each option counts as its own yes/no forecast (you said 30% for Bob; did Bob win?).
+The chart draws one line per option.
+
 ### Forecast chart
 Each forecast note shows a chart of your probability and the market's over time, drawn from its `history`:
 step lines, because each value counts until your next update (exactly how it's scored), with the
@@ -95,7 +120,7 @@ startup a notice summarises the list; click it to open the dashboard. All thresh
   - **Fatebook**: the CSV from *Export all your predictions* in Fatebook's menu. It holds everyone's
     forecasts on questions you can see, so pick which forecaster you are. Every forecast you made
     becomes a history entry; AMBIGUOUS becomes void; the first tag becomes the topic and the question's
-    notes its reasoning. Multiple-choice questions are skipped. Times are read as UTC.
+    notes its reasoning. Multiple-choice questions aren't imported yet. Times are read as UTC.
   - **PredictionBook** (retired in 2024; if you moved to Fatebook, use Fatebook's export instead): JSON
     saved from its API (`/api/my_predictions`), with every confidence you gave, or `mine.csv`, which only
     has each prediction's average confidence, so it comes in as a single forecast. Withdrawn predictions

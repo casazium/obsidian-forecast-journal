@@ -9,8 +9,11 @@
 export interface HistoryPoint {
   /** ms epoch (local time) */
   t: number;
+  /** Yes/no: your probability of YES. Multiple choice: the largest of `ps`. */
   p: number;
   m?: number;
+  /** Multiple choice only: your probability for each option, in the note's `options` order. */
+  ps?: number[];
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -30,21 +33,24 @@ export function parseStamp(s: string): number | undefined {
 
 const pct = (p: number) => `${Number((p * 100).toFixed(2))}%`;
 
+/** "2026-12-06 11:04 · me 33% · mkt 41%", or for multiple choice "2026-12-06 11:04 · me 50% / 30% / 20%". */
 export function formatPoint(h: HistoryPoint): string {
-  return `${stamp(h.t)} · me ${pct(h.p)}${h.m !== undefined ? ` · mkt ${pct(h.m)}` : ""}`;
+  const me = h.ps ? h.ps.map(pct).join(" / ") : pct(h.p);
+  return `${stamp(h.t)} · me ${me}${h.m !== undefined ? ` · mkt ${pct(h.m)}` : ""}`;
 }
 
-const POINT_RE = /^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2})\s*·\s*me\s*([\d.]+)%(?:\s*·\s*mkt\s*([\d.]+)%)?/;
+const POINT_RE = /^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2})\s*·\s*me\s*([\d.]+%(?:\s*\/\s*[\d.]+%)*)(?:\s*·\s*mkt\s*([\d.]+)%)?/;
 
 export function parsePoint(s: unknown): HistoryPoint | undefined {
   if (typeof s !== "string") return undefined;
   const m = POINT_RE.exec(s.trim());
   if (!m) return undefined;
   const t = parseStamp(m[1]);
-  const p = Number(m[2]) / 100;
+  const all = m[2].split("/").map((x) => Number(x.trim().replace(/%$/, "")) / 100);
   const mk = m[3] !== undefined ? Number(m[3]) / 100 : undefined;
-  if (t === undefined || !(p >= 0 && p <= 1)) return undefined;
-  return { t, p, ...(mk !== undefined && mk >= 0 && mk <= 1 ? { m: mk } : {}) };
+  if (t === undefined || !all.every((p) => p >= 0 && p <= 1)) return undefined;
+  if (all.length > 1) return { t, p: Math.max(...all), ps: all }; // multiple choice has no market price
+  return { t, p: all[0], ...(mk !== undefined && mk >= 0 && mk <= 1 ? { m: mk } : {}) };
 }
 
 export function parseHistory(v: unknown): HistoryPoint[] {

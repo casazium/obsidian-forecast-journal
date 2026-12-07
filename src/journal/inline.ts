@@ -7,7 +7,7 @@ import { headline } from "../types";
 import { isInlineForecast, parseInline } from "./inline-parse";
 import { lookup, parseMarketInput, specToString } from "./markets";
 import { JournalHost, UpdateForecastModal } from "./modals";
-import { fmtPct } from "./schema";
+import { fmtPct, outcomeText, yourForecastText } from "./schema";
 import { createForecast, forecastForFile } from "./store";
 
 /**
@@ -163,11 +163,11 @@ export function renderChip(el: HTMLElement, raw: string, sourcePath: string, hos
     el.createSpan({ cls: "fj-inline-icon", text: "◎" });
     const q = el.createEl("a", { cls: "fj-inline-q fj-link", text: f.question });
     q.onclick = (e) => { e.preventDefault(); e.stopPropagation(); void app.workspace.openLinkText(file.path, sourcePath, false); };
-    el.createSpan({ cls: "fj-inline-p", text: `you ${fmtPct(f.forecast)}` });
+    el.createSpan({ cls: "fj-inline-p", text: `you ${yourForecastText(f)}` });
 
     if (f.status === "resolved") {
       el.addClass("is-resolved");
-      el.createSpan({ cls: "fj-inline-meta", text: `resolved ${f.result!.toUpperCase()}` });
+      el.createSpan({ cls: "fj-inline-meta", text: `resolved ${outcomeText(f) ?? ""}` });
       return;
     }
     if (f.status === "void") { el.createSpan({ cls: "fj-inline-meta", text: "void" }); return; }

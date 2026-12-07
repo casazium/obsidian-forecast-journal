@@ -6,7 +6,7 @@ import { InlineHost } from "./inline";
 import { NewForecastModal, ResolveForecastModal, UpdateForecastModal } from "./modals";
 import { ResolverHost, checkAllResolutions } from "./resolver";
 import { CHANCE_LOG, CalibrationBin, SPARSE_BIN, ScoringMode, Summary, summarize } from "./scoring";
-import { Forecast, fmtPct, isDue, today } from "./schema";
+import { Forecast, fmtPct, isDue, today, yourForecastText } from "./schema";
 import { listForecasts } from "./store";
 
 export interface DashboardHost extends ResolverHost, InlineHost {
@@ -35,7 +35,7 @@ export function renderAttention(el: HTMLElement, host: DashboardHost, sourcePath
     const head = li.createDiv({ cls: "fj-attn-head" });
     head.createEl("a", { text: f.question, cls: "fj-link" }).onclick = () =>
       void host.app.workspace.openLinkText(f.path, sourcePath, false);
-    head.createSpan({ cls: "fj-muted", text: ` · you ${fmtPct(f.forecast)}${f.resolves ? ` · resolves ${f.resolves}` : ""}` });
+    head.createSpan({ cls: "fj-muted", text: ` · you ${yourForecastText(f)}${f.resolves ? ` · resolves ${f.resolves}` : ""}` });
     const r = li.createEl("ul", { cls: "fj-attn-reasons" });
     for (const reason of reasons) {
       const ri = r.createEl("li", { cls: `is-${reason.kind}` });
@@ -247,9 +247,13 @@ export class ForecastDashboard extends MarkdownRenderChild {
     };
     row("Calibration error", b.reliability, "lower", "How far your forecasts are from how often things happened: do your 70%s happen 70% of the time?");
     row("Discrimination", b.resolution, "higher", "How well your forecasts separate what happens from what doesn't. Saying the same number for everything scores 0.");
-    row("Difficulty", b.uncertainty, "(not yours)", `What always forecasting the base rate would score: ${fmtPct(b.baseRate)} of your questions resolved YES.`);
+    const multi = s.scored.some((x) => x.f.options);
+    row("Difficulty", b.uncertainty, "(not yours)", multi
+      ? `What always forecasting the base rate would score: ${fmtPct(b.baseRate)} of the things you forecast happened (each multiple-choice option counts as one).`
+      : `What always forecasting the base rate would score: ${fmtPct(b.baseRate)} of your questions resolved YES.`);
     const spread = Math.abs(b.withinBin) >= 0.0005 ? ` ${b.withinBin > 0 ? "+" : "−"} ${b3(Math.abs(b.withinBin))} (forecasts that differ within a 10% bin)` : "";
-    const basis = s.mode === "time" ? " Uses each forecast's time-averaged probability, so it can differ a little from the time-weighted Brier above." : "";
+    const basis = (s.mode === "time" ? " Uses each forecast's time-averaged probability, so it can differ a little from the time-weighted Brier above." : "")
+      + (multi ? " Each option of a multiple-choice question is scored here as its own yes/no forecast, as in the calibration chart." : "");
     root.createDiv({
       cls: "fj-muted fj-note",
       text: `Brier = calibration error − discrimination + difficulty: ${b3(b.reliability)} − ${b3(b.resolution)} + ${b3(b.uncertainty)}${spread} = ${b3(b.brier)}.${basis}`,
@@ -284,7 +288,7 @@ export class ForecastDashboard extends MarkdownRenderChild {
     }
     root.createDiv({
       cls: "fj-muted fj-note",
-      text: `Bars show the 95% plausible range for how often each bin's forecasts really come true, given how few there are. A bar that crosses the diagonal is consistent with good calibration. Faded bins have fewer than ${SPARSE_BIN} forecasts.`,
+      text: `Bars show the 95% plausible range for how often each bin's forecasts really come true, given how few there are. A bar that crosses the diagonal is consistent with good calibration. Faded bins have fewer than ${SPARSE_BIN} forecasts.${s.scored.some((x) => x.f.options) ? " Each option of a multiple-choice question counts as one forecast here." : ""}`,
     });
   }
 
@@ -382,7 +386,8 @@ export class ForecastDashboard extends MarkdownRenderChild {
       q.createEl("a", { text: f.question, cls: "fj-link" }).onclick = () => this.open(f.path);
       if (f.topic) q.createSpan({ cls: "fj-chip", text: f.topic });
       if (f.excluded) q.createSpan({ cls: "fj-chip fj-chip-muted", text: "not scored" });
-      tr.createEl("td", { text: fmtPct(f.forecast), cls: "fj-num" });
+      const you = tr.createEl("td", { text: yourForecastText(f), cls: "fj-num" });
+      if (f.options && f.probs) you.title = f.options.map((o, i) => `${o}: ${fmtPct(f.probs![i], 1)}`).join("\n");
       tr.createEl("td", { text: fmtPct(f.marketP), cls: "fj-num" });
       const now = tr.createEl("td", { cls: "fj-num" });
       if (f.market) this.inner!.addChild(new LiveCell(now, f.market, this.host.hub, f.forecast));
@@ -408,13 +413,14 @@ export class ForecastDashboard extends MarkdownRenderChild {
     for (const r of rows) {
       const tr = tb.createEl("tr");
       tr.createEl("td").createEl("a", { text: r.f.question, cls: "fj-link" }).onclick = () => this.open(r.f.path);
-      tr.createEl("td", { text: r.yes ? "Yes" : "No" });
-      tr.createEl("td", { text: fmtPct(r.p), cls: "fj-num" });
+      tr.createEl("td", { text: r.outcome });
+      const you = tr.createEl("td", { text: fmtPct(r.p), cls: "fj-num" });
+      if (r.f.options) you.title = "Multiple choice: your probability for the option that happened";
       const mAvg = tw ? meanMarket(r.f) : r.f.marketP;
       tr.createEl("td", { text: fmtPct(mAvg), cls: "fj-num" });
       const n = r.f.history.length;
       const hist = tr.createEl("td", { text: String(n), cls: "fj-num" });
-      hist.title = r.f.history.map((h) => `${new Date(h.t).toLocaleString()}: you ${fmtPct(h.p)}${h.m !== undefined ? `, market ${fmtPct(h.m)}` : ""}`).join("\n");
+      hist.title = r.f.history.map((h) => `${new Date(h.t).toLocaleString()}: you ${h.ps ? h.ps.map((p) => fmtPct(p)).join(" / ") : fmtPct(h.p)}${h.m !== undefined ? `, market ${fmtPct(h.m)}` : ""}`).join("\n");
       tr.createEl("td", { text: b3(r.you), cls: "fj-num" });
       tr.createEl("td", { text: b3(r.market), cls: "fj-num" });
       const verdict = r.market === undefined ? "" : r.you < r.market ? "✓ you" : r.you > r.market ? "market" : "tie";

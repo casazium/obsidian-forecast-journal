@@ -85,7 +85,7 @@ describe("CSV export", () => {
   it("writes every field, scores only once resolved, and flags exclusions", () => {
     const row = (q: string) => Object.fromEntries(FORECAST_COLUMNS.map((c, i) => [c, forecastTable([open, done, undated], "latest").find((r) => r[0] === q)![i]]));
     assert.deepEqual(row('Will "X", happen?'), {
-      question: 'Will "X", happen?', file: "F/open.md", topic: "Tech", market: "kalshi:KXA", outcome: undefined, status: "open", result: undefined,
+      question: 'Will "X", happen?', file: "F/open.md", topic: "Tech", options: undefined, market: "kalshi:KXA", outcome: undefined, status: "open", result: undefined,
       created: "2026-12-02", resolves: "2027-01-01", resolved: undefined, forecast: 0.3, market_p: 0.4, forecast_initial: 0.25, market_p_initial: 0.35,
       updates: 2, your_brier: undefined, market_brier: undefined, your_log_score: undefined, market_log_score: undefined, excluded: "",
     });

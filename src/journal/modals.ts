@@ -1,8 +1,8 @@
 import { App, ButtonComponent, DropdownComponent, Modal, Notice, Setting, TFile, TextComponent } from "obsidian";
 import { MarketSpec } from "../types";
 import { MarketInfo, checkResolution, lookup, parseMarketInput } from "./markets";
-import { Forecast, fmtPct, parseProbability } from "./schema";
-import { createForecast, importForecasts, resolveForecast, updateForecast } from "./store";
+import { Forecast, MAX_OPTIONS, evenSplit, fmtPct, parseMultiInput, parseProbability } from "./schema";
+import { createForecast, importForecasts, resolveForecast, resolveMulti, updateForecast, updateMulti } from "./store";
 import { ImportError, ImportResult, describeImport, parseImport } from "./importers";
 
 export interface JournalHost {
@@ -12,6 +12,53 @@ export interface JournalHost {
 }
 
 const LOOKUP_FRESH_MS = 60_000;
+
+/**
+ * Rows of option name + probability for a multiple-choice forecast, with a running total. With
+ * `fixedNames` (updating an existing question) the names are labels and rows can't be added or removed.
+ */
+class OptionsEditor {
+  constructor(private el: HTMLElement, public rows: { name: string; p: string }[], private fixedNames = false) { this.render(); }
+
+  render() {
+    const el = this.el;
+    el.empty();
+    el.addClass("fj-options");
+    const list = el.createDiv({ cls: "fj-options-list" });
+    const total = el.createDiv({ cls: "fj-muted fj-options-total" });
+    const showTotal = () => {
+      const sum = this.rows.reduce((a, r) => a + (Number(r.p.replace(/%$/, "").trim()) || 0), 0);
+      const ok = Math.abs(sum - 100) <= 0.5;
+      total.setText(`Total ${Math.round(sum * 10) / 10}%${ok ? "" : " (needs to be 100%)"}`);
+      total.toggleClass("fj-error", !ok && this.rows.some((r) => r.p.trim()));
+    };
+    this.rows.forEach((r, i) => {
+      const row = list.createDiv({ cls: "fj-option" });
+      if (this.fixedNames) row.createSpan({ cls: "fj-option-name", text: r.name });
+      else {
+        const name = row.createEl("input", { type: "text", cls: "fj-option-name", attr: { placeholder: `Option ${i + 1}`, "aria-label": `Option ${i + 1} name` } });
+        name.value = r.name;
+        name.addEventListener("input", () => { r.name = name.value; });
+      }
+      const p = row.createEl("input", { type: "text", cls: "fj-option-p", attr: { placeholder: "%", "aria-label": `${r.name || `Option ${i + 1}`} probability`, inputmode: "decimal" } });
+      p.value = r.p;
+      p.addEventListener("input", () => { r.p = p.value; showTotal(); });
+      if (!this.fixedNames && this.rows.length > 2) {
+        new ButtonComponent(row).setIcon("x").setTooltip("Remove option").onClick(() => { this.rows.splice(i, 1); this.render(); });
+      }
+    });
+    const bar = el.createDiv({ cls: "fj-options-bar" });
+    if (!this.fixedNames) {
+      new ButtonComponent(bar).setButtonText("Add option").setDisabled(this.rows.length >= MAX_OPTIONS)
+        .onClick(() => { this.rows.push({ name: "", p: "" }); this.render(); });
+    }
+    new ButtonComponent(bar).setButtonText("Split evenly").onClick(() => {
+      evenSplit(this.rows.length).forEach((v, i) => (this.rows[i].p = v));
+      this.render();
+    });
+    showTotal();
+  }
+}
 
 export class NewForecastModal extends Modal {
   private marketInput = "";
@@ -34,6 +81,8 @@ export class NewForecastModal extends Modal {
   private resolvesInput!: HTMLInputElement;
   private createBtn!: ButtonComponent;
   private errorEl!: HTMLElement;
+  private multi = false;
+  private options: OptionsEditor | null = null;
 
   constructor(private host: JournalHost, prefillMarket?: string) {
     super(host.app);
@@ -45,7 +94,20 @@ export class NewForecastModal extends Modal {
     this.setTitle("New forecast");
     contentEl.addClass("fj-modal");
 
-    new Setting(contentEl)
+    // Yes/no settings are hidden for multiple choice and the options editor shown instead.
+    const binaryEls: HTMLElement[] = [];
+    let multiEl!: HTMLElement;
+    new Setting(contentEl).setName("Kind").setDesc("Multiple choice: one answer out of several. Can't be linked to a market.")
+      .addDropdown((d) => d.addOption("binary", "Yes / no").addOption("multi", "Multiple choice").setValue("binary").onChange((v) => {
+        this.multi = v === "multi";
+        for (const e of binaryEls) e.toggle(!this.multi);
+        this.outcomeSetting.settingEl.toggle(!this.multi && !!this.info?.outcomes && this.info.outcomes.length > 1);
+        multiEl.toggle(this.multi);
+        if (this.multi && !this.options) this.options = new OptionsEditor(multiEl, [{ name: "", p: "" }, { name: "", p: "" }, { name: "", p: "" }]);
+        this.questionText.setPlaceholder(this.multi ? "Who will … ?" : "Will … by …?");
+      }));
+
+    const marketSetting = new Setting(contentEl)
       .setClass("fj-stack")
       .setName("Market (optional)")
       .setDesc("kalshi:TICKER, polymarket:slug, or a polymarket.com link. Its price is saved next to yours so you can be scored against it.")
@@ -56,6 +118,7 @@ export class NewForecastModal extends Modal {
       })
       .addButton((b) => b.setButtonText("Look up").onClick(() => void this.doLookup()));
     this.infoEl = contentEl.createDiv({ cls: "fj-info" });
+    binaryEls.push(marketSetting.settingEl, this.infoEl);
 
     this.outcomeSetting = new Setting(contentEl).setName("Outcome").setDesc("Which side your probability is for.")
       .addDropdown((d) => { this.outcomeDrop = d; d.onChange((v) => { this.outcome = v; void this.doLookup(); }); });
@@ -67,11 +130,13 @@ export class NewForecastModal extends Modal {
       t.inputEl.addClass("fj-wide");
     });
 
-    new Setting(contentEl).setName("Your probability").setDesc("Chance it resolves YES, e.g. 35 or 35%.")
+    binaryEls.push(new Setting(contentEl).setName("Your probability").setDesc("Chance it resolves YES, e.g. 35 or 35%.")
       .addText((t) => {
         t.setPlaceholder("35%").onChange((v) => (this.pInput = v));
         t.inputEl.addClass("fj-narrow");
-      });
+      }).settingEl);
+    multiEl = contentEl.createDiv();
+    multiEl.hide();
 
     new Setting(contentEl).setName("Resolves on").setDesc("When you expect to know the answer.").then((s) => {
       this.resolvesInput = s.controlEl.createEl("input", { type: "date" });
@@ -143,8 +208,29 @@ export class NewForecastModal extends Modal {
     }
   }
 
+  private async submitMulti() {
+    const parsed = parseMultiInput(this.options?.rows ?? []);
+    if (typeof parsed === "string") { this.errorEl.setText(parsed); return; }
+    if (!this.question.trim()) { this.errorEl.setText("Enter the question."); return; }
+    this.createBtn.setDisabled(true);
+    try {
+      const file = await createForecast(this.app, this.host.folder(), {
+        question: this.question.trim(), forecast: Math.max(...parsed.probs), options: parsed.options, probs: parsed.probs,
+        resolves: this.resolves || undefined, topic: this.topic || undefined, reasoning: this.reasoning,
+      });
+      this.close();
+      await this.app.workspace.getLeaf(false).openFile(file);
+      new Notice(`Forecast saved: ${parsed.options.length} options`);
+    } catch (e) {
+      this.errorEl.setText((e as Error).message);
+    } finally {
+      this.createBtn.setDisabled(false);
+    }
+  }
+
   private async submit() {
     this.errorEl.setText("");
+    if (this.multi) return this.submitMulti();
     const p = parseProbability(this.pInput);
     if (p === undefined || p <= 0 || p >= 1) { this.errorEl.setText("Enter a probability between 1% and 99%."); return; }
     if (!this.question.trim()) { this.errorEl.setText("Enter the question."); return; }
@@ -189,6 +275,7 @@ export class UpdateForecastModal extends Modal {
     this.setTitle("Update forecast");
     contentEl.addClass("fj-modal");
     contentEl.createEl("p", { text: this.f.question, cls: "fj-q" });
+    if (this.f.options && this.f.probs) { this.openMulti(this.f.options, this.f.probs); return; }
     contentEl.createEl("p", {
       cls: "fj-muted",
       text: `Currently ${fmtPct(this.f.forecast, 1)}${this.f.marketP !== undefined ? ` (market was ${fmtPct(this.f.marketP, 1)} then)` : ""}.`,
@@ -218,6 +305,27 @@ export class UpdateForecastModal extends Modal {
     }));
   }
 
+  private openMulti(options: string[], probs: number[]) {
+    const { contentEl } = this;
+    contentEl.createEl("p", { cls: "fj-muted", text: "Your new probability for each option:" });
+    const editor = new OptionsEditor(contentEl.createDiv(), options.map((name, i) => ({ name, p: String(Math.round(probs[i] * 1000) / 10) })), true);
+    new Setting(contentEl).setName("What changed?").addText((t) => {
+      t.onChange((v) => (this.note = v));
+      t.inputEl.addClass("fj-wide");
+    });
+    const err = contentEl.createDiv({ cls: "fj-error" });
+    new Setting(contentEl).addButton((b) => b.setButtonText("Save update").setCta().onClick(async () => {
+      const parsed = parseMultiInput(editor.rows);
+      if (typeof parsed === "string") { err.setText(parsed); return; }
+      b.setDisabled(true);
+      try {
+        await updateMulti(this.app, this.file, parsed.probs, this.note.trim() || undefined);
+        new Notice("Forecast updated");
+        this.close();
+      } catch (e) { err.setText((e as Error).message); b.setDisabled(false); }
+    }));
+  }
+
   onClose() { this.contentEl.empty(); }
 }
 
@@ -229,6 +337,18 @@ export class ResolveForecastModal extends Modal {
     this.setTitle("Resolve forecast");
     contentEl.addClass("fj-modal");
     contentEl.createEl("p", { text: this.f.question, cls: "fj-q" });
+    if (this.f.options) {
+      const pick = async (w: number | "void") => {
+        await resolveMulti(this.app, this.file, w, "manual");
+        new Notice(`Resolved ${w === "void" ? "VOID" : this.f.options![w]}`);
+        this.close();
+      };
+      const s = new Setting(contentEl).setClass("fj-stack").setName("Which happened?");
+      this.f.options.forEach((o, i) => s.addButton((b) => b.setButtonText(o).onClick(() => void pick(i))));
+      new Setting(contentEl).addButton((b) => b.setButtonText("Void").setTooltip("Question was cancelled or ambiguous: excluded from scores")
+        .onClick(() => void pick("void")));
+      return;
+    }
     const marketEl = contentEl.createDiv({ cls: "fj-info" });
 
     const done = async (r: "yes" | "no" | "void", source: string) => {

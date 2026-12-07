@@ -20,6 +20,8 @@ export interface ChartPoint {
   t: number;
   you: number;
   market?: number;
+  /** Multiple choice: your probability for each option. */
+  ps?: number[];
 }
 
 export interface Tick {
@@ -36,7 +38,9 @@ export interface ChartModel {
   /** Every committed pair, oldest first (markers, tooltip, table). */
   points: ChartPoint[];
   /** Where the lines stop: the resolution, or now for an open forecast. */
-  end: { t: number; kind: "resolved" | "void" | "now"; result?: "yes" | "no" };
+  end: { t: number; kind: "resolved" | "void" | "now"; result?: "yes" | "no"; winner?: string };
+  /** Multiple choice: one step line per option, in the note's order (then `you` and `market` are unused). */
+  options?: { name: string; steps: Step[] }[];
   /** Latest market price seen by a background check after the last forecast (open forecasts only). */
   observed?: { t: number; p: number };
   ticks: Tick[];
@@ -54,7 +58,10 @@ export function buildChartModel(f: Forecast, now: number, observed?: Observed): 
 
   let end: ChartModel["end"];
   if (f.status === "open") end = { t: Math.max(now, lastT), kind: "now" };
-  else end = { t: Math.max(f.resolvedAt ?? lastT, lastT), kind: f.status === "void" ? "void" : "resolved", ...(f.result ? { result: f.result } : {}) };
+  else end = {
+    t: Math.max(f.resolvedAt ?? lastT, lastT), kind: f.status === "void" ? "void" : "resolved",
+    ...(f.result ? { result: f.result } : {}), ...(f.options && f.winner !== undefined ? { winner: f.options[f.winner] } : {}),
+  };
 
   const obs = f.status === "open" && observed && observed.at > lastT ? { t: observed.at, p: observed.p } : undefined;
   if (obs && obs.t > end.t) end.t = obs.t;
@@ -66,12 +73,17 @@ export function buildChartModel(f: Forecast, now: number, observed?: Observed): 
     if (pt.m !== undefined) market.push({ from: pt.t, to, p: pt.m });
   });
 
+  const multi = f.options && h.every((pt) => pt.ps?.length === f.options!.length)
+    ? f.options.map((name, k) => ({ name, steps: you.map((s, i) => ({ from: s.from, to: s.to, p: h[i].ps![k] })) }))
+    : undefined;
+
   const t0 = h[0].t;
   // A forecast made moments ago still gets a readable span.
   const t1 = Math.max(end.t, t0 + HOUR);
   return {
     t0, t1, you, market, end,
-    points: h.map((x) => ({ t: x.t, you: x.p, ...(x.m !== undefined ? { market: x.m } : {}) })),
+    points: h.map((x) => ({ t: x.t, you: x.p, ...(x.m !== undefined ? { market: x.m } : {}), ...(multi ? { ps: x.ps } : {}) })),
+    ...(multi ? { options: multi } : {}),
     ...(obs ? { observed: obs } : {}),
     ticks: timeTicks(t0, t1),
   };
