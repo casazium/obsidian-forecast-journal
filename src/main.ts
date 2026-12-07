@@ -8,6 +8,8 @@ import { inlineEditorExtension, inlinePostProcessor, saveAllDrafts } from "./jou
 import { ImportModal, NewForecastModal, ResolveDateModal, ResolveForecastModal, UpdateForecastModal } from "./journal/modals";
 import { exportCsv } from "./journal/export";
 import { ensureBase } from "./journal/bases";
+import { PracticeChange, PracticeRecord, applyPractice } from "./journal/practice";
+import { PracticeModal } from "./journal/practice-modal";
 import { checkAllResolutions } from "./journal/resolver";
 import { ScoringMode } from "./journal/scoring";
 import { today } from "./journal/schema";
@@ -49,6 +51,9 @@ interface State {
   observed: Record<string, Observed>;
   snoozed: Record<string, string>;
   lastNoticeDay?: string;
+  /** Practice answers on resolved Manifold questions; never notes, never in your real stats. */
+  practice?: PracticeRecord[];
+  practiceSkipped?: string[];
 }
 
 const DASHBOARD_BLOCK = "```forecasts\n```\n";
@@ -71,6 +76,12 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
     dueSoonDays: this.settings.dueSoonDays, staleDays: this.settings.staleDays, driftPoints: this.settings.driftPoints,
   });
   observed = () => this.state.observed;
+  practice = () => this.state.practice ?? [];
+  practiceSkipped = () => this.state.practiceSkipped ?? [];
+  async savePractice(change: PracticeChange) {
+    Object.assign(this.state, applyPractice(this.state, change));
+    await this.persist();
+  }
   snoozed = () => this.state.snoozed;
   recordObserved(path: string, p: number) { this.state.observed[path] = { p, at: Date.now() }; }
   notifyChanged() { this.app.workspace.trigger(CHANGED_EVENT); }
@@ -128,6 +139,7 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
     this.addRibbonIcon("target", "Forecast dashboard", () => void this.openDashboard());
 
     this.addCommand({ id: "new-forecast", name: "New forecast", callback: () => new NewForecastModal(this).open() });
+    this.addCommand({ id: "practice", name: "Practice: forecast a resolved question", callback: () => new PracticeModal(this).open() });
     this.addCommand({ id: "open-dashboard", name: "Open forecast dashboard", callback: () => void this.openDashboard() });
     this.addCommand({
       id: "open-forecasts-base", name: "Open forecasts base (Bases table view)",

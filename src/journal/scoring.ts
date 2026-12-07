@@ -149,6 +149,20 @@ export function wilson(hits: number, n: number, z = 1.96): { lo: number; hi: num
   return { lo: Math.max(0, center - half), hi: Math.min(1, center + half) };
 }
 
+/** Equal-width calibration bins over [0, 1] (the last one includes 1); empty bins are left out. */
+export function calibrationBins(pairs: CalPair[], binCount = 10): CalibrationBin[] {
+  const bins: CalibrationBin[] = [];
+  for (let i = 0; i < binCount; i++) {
+    const lo = i / binCount, hi = (i + 1) / binCount;
+    const inBin = pairs.filter((s) => s.p >= lo && (i === binCount - 1 ? s.p <= hi : s.p < hi));
+    if (!inBin.length) continue;
+    const hits = inBin.filter((s) => s.yes).length;
+    const ci = wilson(hits, inBin.length);
+    bins.push({ lo, hi, n: inBin.length, meanForecast: mean(inBin.map((s) => s.p))!, hitRate: hits / inBin.length, ciLo: ci.lo, ciHi: ci.hi });
+  }
+  return bins;
+}
+
 export interface TopicRow {
   topic: string;
   n: number;
@@ -381,15 +395,7 @@ export function summarize(everything: Forecast[], mode: ScoringMode = "time", bi
   const EPS = 1e-9;
 
   const pairs = onTime.flatMap((s) => s.pairs);
-  const bins: CalibrationBin[] = [];
-  for (let i = 0; i < binCount; i++) {
-    const lo = i / binCount, hi = (i + 1) / binCount;
-    const inBin = pairs.filter((s) => s.p >= lo && (i === binCount - 1 ? s.p <= hi : s.p < hi));
-    if (!inBin.length) continue;
-    const hits = inBin.filter((s) => s.yes).length;
-    const ci = wilson(hits, inBin.length);
-    bins.push({ lo, hi, n: inBin.length, meanForecast: mean(inBin.map((s) => s.p))!, hitRate: hits / inBin.length, ciLo: ci.lo, ciHi: ci.hi });
-  }
+  const bins = calibrationBins(pairs, binCount);
 
   const byTopic = new Map<string, ScoredForecast[]>();
   for (const s of onTime) {

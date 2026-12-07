@@ -261,7 +261,7 @@ export class NewForecastModal extends Modal {
 }
 
 /** A probability field that also takes odds, showing what odds work out to ("= 75%") as you type. */
-function probabilitySetting(el: HTMLElement, name: string, desc: string, placeholder: string, onChange: (v: string) => void): Setting {
+export function probabilitySetting(el: HTMLElement, name: string, desc: string, placeholder: string, onChange: (v: string) => void): Setting {
   const s = new Setting(el).setName(name).setDesc(desc);
   let hint!: HTMLElement;
   s.addText((t) => {

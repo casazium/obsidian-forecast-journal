@@ -103,6 +103,16 @@ the market's Brier and their averages) and **By topic**. Bases can't read the hi
 score your last forecast only; the dashboard has the time-weighted scores. Multiple-choice forecasts are
 listed but not scored there.
 
+### Practice
+**Practice: forecast a resolved question** shows a popular yes/no question that has already resolved on
+Manifold (at least 20 traders, open more than a week), with when it was asked and when trading closed.
+Give your probability as of a week before close; you then see the answer, your Brier score and the
+market's at that point (the price after the last trade before then). *Skip* drops a question for good,
+e.g. if you already know how it went. The description is behind a fold, since it sometimes gives the
+answer away. The window keeps a running score against the market and, after five answers, a calibration
+table. Practice answers are kept in the plugin's `data.json`, not as notes, so they never count in your
+real stats.
+
 ### Inline forecasts
 
 ![Inline forecasts rendered as live chips in a note](docs/inline.png)
@@ -234,7 +244,9 @@ harder than Brier, and is shown against the market's when both were scored.
   not CDN-cached), `clob.polymarket.com/midpoint` (current price at forecast time), and the public WebSocket
   `wss://ws-subscriptions-clob.polymarket.com/ws/market` for live embeds.
 - **Manifold**: `GET api.manifold.markets/v0/slug/{slug}` (public REST) for lookup, resolution and live
-  embeds, which poll on the same interval as Kalshi.
+  embeds, which poll on the same interval as Kalshi. Practice mode, only when you use it:
+  `search-markets` (popular resolved questions), `bets?contractId=…&beforeTime=…&limit=1` (the price a
+  week before close) and `market/{id}` (the description, if you open it).
 - Live prices are fetched only for blocks and chips on screen while the window is visible. Resolution checks
   run on startup, on the schedule, and on demand, only for open forecasts that link a market; for markets
   still open they record the current price (in the plugin's `data.json`) for the "market moved" reminder.
@@ -247,7 +259,7 @@ harder than Brier, and is shown against the market's when both were scored.
   (per-forecast chart), `attention.ts` (reminder rules), `markets.ts`
   (lookup / snapshot / resolution), `store.ts` (create / update / resolve / import notes), `csv.ts` +
   `export.ts` (CSV export), `importers.ts` (Fatebook / PredictionBook parsers), `bases.ts` (the ready-made
-  Bases file), `inline-parse.ts` +
+  Bases file), `practice.ts` + `practice-modal.ts` (practice on resolved Manifold questions), `inline-parse.ts` +
   `inline.ts` (inline chips: Reading view post-processor and Live Preview CodeMirror widget), `modals.ts`,
   `resolver.ts`, `dashboard.ts`.
 - `src/`: live market layer: `hub.ts` (one feed per market, paused when off screen), `polymarket.ts`,

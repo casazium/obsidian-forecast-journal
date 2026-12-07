@@ -5,6 +5,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { checkMarket, checkResolution, lookup } from "../src/journal/markets";
+import { fetchDescription, fetchQuestion, marketBefore } from "../src/journal/practice";
 
 const KB = "https://api.elections.kalshi.com/trade-api/v2";
 const eq = (name: string, got: unknown, want: unknown) => assert.deepEqual(got, want, name);
@@ -95,5 +96,17 @@ describe("live market APIs", { timeout: 120_000 }, () => {
     }
     try { await lookup({ provider: "manifold", id: "definitely-not-a-real-question-xyz" }, KB); eq("nonexistent manifold rejected", false, true); }
     catch (e) { eq("nonexistent manifold rejected", /not found/.test((e as Error).message), true); }
+  });
+  it("practice mode: a resolved Manifold question and its benchmark", async () => {
+    console.log("— live: practice");
+    const q = await fetchQuestion(new Set());
+    console.log("   practice:", q.question, q.yes ? "YES" : "NO", "bettors", q.bettors);
+    eq("practice question has an id and time", [typeof q.id, q.closedTime > 0], ["string", true]);
+    const p = await marketBefore(q);
+    console.log("   market a week before close:", p);
+    eq("benchmark is a probability or missing", p === undefined || (p > 0 && p < 1), true);
+    eq("description is text", typeof (await fetchDescription(q.id)), "string");
+    const again = await fetchQuestion(new Set([q.id]));
+    eq("a seen question doesn't come back", again.id !== q.id, true);
   });
 });

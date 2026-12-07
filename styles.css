@@ -184,3 +184,11 @@ ul.fj-attn.fj-attn > li, ul.fj-attn-reasons.fj-attn-reasons > li { margin-inline
 .fj-clickable { cursor: pointer; }
 .fj-chip-muted { border-style: dashed; }
 
+/* Practice mode */
+.fj-modal .fj-practice-stats { margin-bottom: var(--size-4-3); }
+.fj-modal .fj-practice-desc { margin: var(--size-4-2) 0; font-size: var(--font-ui-small); }
+.fj-modal .fj-practice-desc > div { white-space: pre-wrap; max-height: 12em; overflow-y: auto; margin-top: var(--size-4-1); }
+.fj-modal .fj-practice-reveal { border-left: 3px solid var(--background-modifier-border); padding: var(--size-4-2) var(--size-4-3); margin: var(--size-4-3) 0; background: var(--background-secondary); border-radius: var(--radius-s); }
+.fj-modal .fj-practice-reveal > div:first-child { font-weight: var(--font-semibold); }
+.fj-modal .fj-practice-reveal.fj-yes { border-left-color: var(--color-green); }
+.fj-modal .fj-practice-reveal.fj-no { border-left-color: var(--color-red); }
