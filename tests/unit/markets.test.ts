@@ -107,13 +107,13 @@ describe("Kalshi lookup from an event ticker (a kalshi.com page link)", () => {
       mkt("KXEV-26-CCC", { status: "open" }), mkt("KXEV-26-DDD", { status: "initialized" }), mkt("KXEV-26-EEE", { status: "active" }),
     ]) });
     await assert.rejects(lookup(E, KB), (e: Error) => {
-      assert.equal(e.message, "That's a Kalshi event with 6 markets. Use one market's ticker, e.g. kalshi:KXEV-26-AAA (AAA), kalshi:KXEV-26-BBB, kalshi:KXEV-26-CCC (CCC), kalshi:KXEV-26-DDD (DDD)");
+      assert.equal(e.message, "That's a Kalshi event with 6 markets. Choose Multiple choice to forecast the whole event, or use one market's ticker, e.g. kalshi:KXEV-26-AAA (AAA), kalshi:KXEV-26-BBB, kalshi:KXEV-26-CCC (CCC), kalshi:KXEV-26-DDD (DDD)");
       return true;
     });
   });
   it("falls back to closed markets when none are open", async () => {
     routes({ "/markets/": { status: 404 }, "/events/": event([mkt("KXEV-26-A", { status: "settled", yes_sub_title: "A" }), mkt("KXEV-26-B", { status: "closed", yes_sub_title: "B" })]) });
-    await assert.rejects(lookup(E, KB), /with 2 markets\. Use one market's ticker, e\.g\. kalshi:KXEV-26-A \(A\), kalshi:KXEV-26-B \(B\)$/);
+    await assert.rejects(lookup(E, KB), /with 2 markets\. Choose Multiple choice to forecast the whole event, or use one market's ticker, e\.g\. kalshi:KXEV-26-A \(A\), kalshi:KXEV-26-B \(B\)$/);
   });
   it("ignores market entries without a ticker", async () => {
     routes({ "/markets/": { status: 404 }, "/events/": event([null, {}, { ticker: "" }, { ticker: 5 }, mkt("KXEV-26-ONE")]) });
@@ -208,7 +208,7 @@ describe("Polymarket lookup", () => {
     it("lists a few market slugs for a multi-market event", async () => {
       const ms = ["a", "b", "c", "d", "e"].map((s) => ({ slug: s }));
       routes({ "/markets/slug/": { status: 404 }, "/events?slug=": ok([{ markets: ms }]) });
-      await assert.rejects(lookup(P, KB), /That's an event with 5 markets\. Use one market's slug, e\.g\. a, b, c, d$/);
+      await assert.rejects(lookup(P, KB), /That's an event with 5 markets\. Choose Multiple choice to forecast the whole event, or use one market's slug, e\.g\. a, b, c, d$/);
     });
     it("shows ? for event markets without a slug", async () => {
       routes({ "/markets/slug/": { status: 404 }, "/events?slug=": ok([{ markets: [{ slug: "a" }, {}] }]) });

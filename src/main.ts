@@ -85,7 +85,9 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
     await this.persist();
   }
   snoozed = () => this.state.snoozed;
-  recordObserved(path: string, p: number) { this.state.observed[path] = { p, at: Date.now() }; }
+  recordObserved(path: string, p: number | number[]) {
+    this.state.observed[path] = Array.isArray(p) ? { p: Math.max(...p), ps: p, at: Date.now() } : { p, at: Date.now() };
+  }
   notifyChanged() { this.app.workspace.trigger(CHANGED_EVENT); }
   async saveState() { await this.persist(); }
   async snooze(path: string, days: number) {

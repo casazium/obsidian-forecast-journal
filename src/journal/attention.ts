@@ -1,8 +1,12 @@
 import { Forecast, fmtPct } from "./schema";
+import { biggestMove } from "./events";
 
 /** Latest market price seen by a background check, per forecast path. */
 export interface Observed {
+  /** Yes/no: the market price. Multiple choice: the largest of `ps`. */
   p: number;
+  /** Multiple choice: the market's probability for each option. */
+  ps?: number[];
   /** ms */
   at: number;
 }
@@ -62,7 +66,16 @@ export function needsAttention(
     if (!quiet) {
       const last = f.history[f.history.length - 1];
       const obs = observed[f.path];
-      if (obs && last && last.m !== undefined && obs.at > last.t) {
+      const move = f.options && obs?.ps && last?.ms && obs.at > last.t ? biggestMove(last.ms, obs.ps) : undefined;
+      if (move && f.options && f.probs) {
+        const moved = Math.round(move.delta * 100), k = move.i;
+        if (Math.abs(moved) >= s.driftPoints) {
+          reasons.push({
+            kind: "drift",
+            text: `Market moved ${moved > 0 ? "up" : "down"} ${Math.abs(moved)} pts on ${f.options[k]} since your last forecast (${fmtPct(last.ms![k])} → ${fmtPct(obs.ps![k])}; you're at ${fmtPct(f.probs[k])})`,
+          });
+        }
+      } else if (!f.options && obs && last && last.m !== undefined && obs.at > last.t) {
         const moved = Math.round((obs.p - last.m) * 100);
         if (Math.abs(moved) >= s.driftPoints) {
           reasons.push({

@@ -2,6 +2,7 @@ import { requestUrl } from "obsidian";
 import { ClobMidpoint, GammaEvent, GammaMarket, KalshiEventResponse, KalshiMarket, KalshiMarketResponse, MANIFOLD, ManifoldMarket, parseList, toNum } from "../api";
 import { MarketSpec, PREFIXED_SPEC, PROVIDER_NAME, makeSpec } from "../types";
 import { fmtPct } from "./schema";
+import { AnswerState, EventAnswer, EventResolution, MarketEvent, eventResolution, marketProbs } from "./events";
 
 /**
  * One-shot market reads for the journal: lookup/snapshot at forecast time, and resolution checks.
@@ -128,7 +129,7 @@ async function kalshiLookup(base: string, ticker: string): Promise<KalshiMarket>
   if (!ms.length) throw new Error(`Kalshi event "${ticker}" has no markets`);
   const open = ms.filter((m) => !m.status || ["active", "open", "initialized"].includes(m.status));
   const sample = (open.length ? open : ms).slice(0, 4).map((m) => `kalshi:${m.ticker}${m.yes_sub_title ? ` (${m.yes_sub_title})` : ""}`).join(", ");
-  throw new Error(`That's a Kalshi event with ${ms.length} markets. Use one market's ticker, e.g. ${sample}`);
+  throw new Error(`That's a Kalshi event with ${ms.length} markets. Choose Multiple choice to forecast the whole event, or use one market's ticker, e.g. ${sample}`);
 }
 
 function kalshiP(m: KalshiMarket): number | undefined {
@@ -154,7 +155,7 @@ async function gammaMarket(slug: string): Promise<GammaMarket> {
   if (ms.length === 1) return ms[0];
   if (ms.length > 1) {
     const sample = ms.slice(0, 4).map((x) => x.slug ?? "?").join(", ");
-    throw new Error(`That's an event with ${ms.length} markets. Use one market's slug, e.g. ${sample}`);
+    throw new Error(`That's an event with ${ms.length} markets. Choose Multiple choice to forecast the whole event, or use one market's slug, e.g. ${sample}`);
   }
   throw new Error(`Polymarket market "${slug}" not found`);
 }
@@ -196,6 +197,111 @@ const manifoldP = (m: ManifoldMarket) => {
   const p = num(m.probability);
   return p !== undefined && p >= 0 && p <= 1 ? p : undefined;
 };
+
+// ---------- Events (multiple choice) ----------
+
+const KALSHI_SETTLED: Record<string, AnswerState> = { yes: "yes", no: "no", void: "void", voided: "void" };
+
+/** A Kalshi event from `GET /events/{ticker}`; the ticker may also be one of its markets'. */
+async function kalshiEvent(base: string, ticker: string): Promise<MarketEvent> {
+  const b = base.replace(/\/$/, "");
+  const get = (t: string) => getJson<KalshiEventResponse | null>(`${b}/events/${encodeURIComponent(t)}?with_nested_markets=false`);
+  let ev: KalshiEventResponse | null;
+  try {
+    ev = await get(ticker);
+  } catch (e) {
+    if ((e as Error).message !== "Market not found") throw e;
+    // A market's ticker (or link): use the event it belongs to.
+    let parent: string | undefined;
+    try { parent = (await kalshiMarket(base, ticker)).event_ticker; } catch { /* not a market either */ }
+    if (!parent) throw new Error(`Kalshi event "${ticker}" not found`);
+    ev = await get(parent);
+  }
+  if (!ev?.event?.event_ticker) throw new Error("Unexpected Kalshi response");
+  const markets = (Array.isArray(ev.markets) ? ev.markets : []).filter((m) => typeof m?.ticker === "string" && m.ticker);
+  const answers: EventAnswer[] = markets
+    .map((m) => {
+      const state = KALSHI_SETTLED[(m.result ?? "").toLowerCase()] ?? "open";
+      return { id: m.ticker!, name: (m.yes_sub_title ?? "").trim() || m.ticker!, state, p: state === "yes" ? 1 : state === "no" ? 0 : state === "void" ? undefined : kalshiP(m) };
+    });
+  const ends = markets.map((m) => day(m.expected_expiration_time ?? m.close_time)).filter((d): d is string => !!d).sort();
+  return {
+    spec: { provider: "kalshi", id: ev.event.event_ticker },
+    title: ev.event.title ?? ev.event.event_ticker,
+    exclusive: ev.event.mutually_exclusive === true,
+    answers,
+    endDate: ends[0],
+  };
+}
+
+/** Price of a market's YES in an event: tight mid, else last trade, else the listed price. */
+function gammaYesPrice(m: GammaMarket): number | undefined {
+  const b = num(m.bestBid), a = num(m.bestAsk);
+  if (b !== undefined && a !== undefined && a > 0 && a - b <= 0.1) return (a + b) / 2;
+  const l = num(m.lastTradePrice);
+  if (l !== undefined && l > 0) return l;
+  return num(arr(m.outcomePrices)[0]);
+}
+
+function gammaState(m: GammaMarket): AnswerState {
+  if (!m.closed) return "open";
+  const prices = arr(m.outcomePrices).map(Number);
+  if (prices.length === 2 && prices.every((x) => x === 0.5)) return "void";
+  if (prices[0] === 1 && prices[1] === 0) return "yes";
+  if (prices[0] === 0 && prices[1] === 1) return "no";
+  return "open"; // closed but not settled yet (or disputed)
+}
+
+/** A Polymarket event by slug (open or closed); the slug may also be one of its markets'. */
+async function polymarketEvent(slug: string): Promise<MarketEvent> {
+  let e: GammaEvent | null = null;
+  try {
+    e = await getJson<GammaEvent | null>(`${GAMMA}/events/slug/${encodeURIComponent(slug)}`);
+  } catch (err) {
+    if ((err as Error).message !== "Market not found") throw err;
+  }
+  if (!e?.slug) {
+    // A market's slug (or link): use the event it belongs to.
+    let parent: string | undefined;
+    try { parent = (await getJson<GammaMarket | null>(`${GAMMA}/markets/slug/${encodeURIComponent(slug)}`))?.events?.[0]?.slug; } catch { /* not a market either */ }
+    if (!parent) throw new Error(`Polymarket event "${slug}" not found`);
+    e = await getJson<GammaEvent | null>(`${GAMMA}/events/slug/${encodeURIComponent(parent)}`);
+    if (!e?.slug) throw new Error(`Polymarket event "${parent}" not found`);
+  }
+  const answers: EventAnswer[] = (e.markets ?? [])
+    .filter((m) => typeof m?.slug === "string" && m.slug && !m.archived)
+    .map((m) => {
+      const state = gammaState(m);
+      return { id: m.slug!, name: (m.groupItemTitle ?? "").trim() || m.question || m.slug!, state, p: state === "yes" ? 1 : state === "no" ? 0 : state === "void" ? undefined : gammaYesPrice(m) };
+    });
+  return {
+    spec: { provider: "polymarket", id: e.slug },
+    title: e.title ?? e.slug,
+    exclusive: e.negRisk === true,
+    answers,
+    endDate: day(e.endDate),
+    url: `https://polymarket.com/event/${e.slug}`,
+  };
+}
+
+/** Reads a market event (for a multiple-choice forecast): its answers, their prices and states. */
+export async function lookupEvent(spec: MarketSpec, kalshiBase: string): Promise<MarketEvent> {
+  if (spec.provider === "manifold") throw new Error("Manifold questions can't be linked to a multiple-choice forecast; only Kalshi and Polymarket events can.");
+  return spec.provider === "kalshi" ? kalshiEvent(kalshiBase, spec.id) : polymarketEvent(spec.id);
+}
+
+export interface EventCheck {
+  resolution: EventResolution;
+  /** While open: the market's probability for each option (see `marketProbs`). */
+  ps?: number[];
+}
+
+/** For a linked multiple-choice forecast: has its event settled, and if not, where is the market now? */
+export async function checkEvent(spec: MarketSpec, optionMarkets: string[], kalshiBase: string): Promise<EventCheck> {
+  const e = await lookupEvent(spec, kalshiBase);
+  const resolution = eventResolution(e, optionMarkets);
+  return resolution ? { resolution } : { resolution: null, ps: marketProbs(e, optionMarkets) };
+}
 
 // ---------- Public API ----------
 

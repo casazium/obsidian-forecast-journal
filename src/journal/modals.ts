@@ -1,6 +1,7 @@
 import { App, ButtonComponent, DropdownComponent, Modal, Notice, Setting, TFile, TextComponent } from "obsidian";
 import { MarketSpec } from "../types";
-import { MarketInfo, checkResolution, describeMarket, lookup, parseMarketInput, savedMessage } from "./markets";
+import { MarketInfo, checkResolution, describeMarket, lookup, lookupEvent, parseMarketInput, savedMessage } from "./markets";
+import { MAX_PICKED, MarketEvent, OTHER, answerChoices, carryOver, defaultPicks, describeEvent, eventOptions, eventProblem, eventResolution, keepPicks, marketProbs, savedMultiMessage } from "./events";
 import { Forecast, MAX_OPTIONS, evenSplit, fmtPct, oddsHint, parseForecastInput, parseMultiInput } from "./schema";
 import { createForecast, importForecasts, resolveForecast, resolveMulti, setResolves, updateForecast, updateMulti } from "./store";
 import { ImportError, ImportResult, describeImport, parseImport } from "./importers";
@@ -21,6 +22,9 @@ const LOOKUP_FRESH_MS = 60_000;
  */
 class OptionsEditor {
   constructor(private el: HTMLElement, public rows: { name: string; p: string }[], private fixedNames = false) { this.render(); }
+
+  /** Names are fixed (an existing question, or answers picked from an event). */
+  get fixed() { return this.fixedNames; }
 
   render() {
     const el = this.el;
@@ -85,6 +89,13 @@ export class NewForecastModal extends Modal {
   private errorEl!: HTMLElement;
   private multi = false;
   private options: OptionsEditor | null = null;
+  /** Multiple choice linked to a market event: the event, when it was read, and the answers picked. */
+  private event: MarketEvent | null = null;
+  private eventAt = 0;
+  private picks: string[] = [];
+  private showAll = false;
+  private pickerEl!: HTMLElement;
+  private optionsEl!: HTMLElement;
 
   constructor(private host: JournalHost, prefillMarket?: string) {
     super(host.app);
@@ -99,28 +110,36 @@ export class NewForecastModal extends Modal {
     // Yes/no settings are hidden for multiple choice and the options editor shown instead.
     const binaryEls: HTMLElement[] = [];
     let multiEl!: HTMLElement;
-    new Setting(contentEl).setName("Kind").setDesc("Multiple choice: one answer out of several. Can't be linked to a market.")
+    new Setting(contentEl).setName("Kind").setDesc("Multiple choice: one answer out of several. Link it to a Kalshi or Polymarket event to be scored against the market.")
       .addDropdown((d) => d.addOption("binary", "Yes / no").addOption("multi", "Multiple choice").setValue("binary").onChange((v) => {
         this.multi = v === "multi";
         for (const e of binaryEls) e.toggle(!this.multi);
         this.outcomeSetting.settingEl.toggle(!this.multi && !!this.info?.outcomes && this.info.outcomes.length > 1);
         multiEl.toggle(this.multi);
-        if (this.multi && !this.options) this.options = new OptionsEditor(multiEl, [{ name: "", p: "" }, { name: "", p: "" }, { name: "", p: "" }]);
+        if (this.multi && !this.options) this.freeOptions();
         this.questionText.setPlaceholder(this.multi ? "Who will … ?" : "Will … by …?");
+        this.errorEl.setText("");
+        // The same link means a market for yes/no and an event for multiple choice: read it again.
+        if (this.marketInput.trim()) void this.lookupNow();
+        else this.renderInfo();
       }));
 
     const marketSetting = new Setting(contentEl)
       .setClass("fj-stack")
       .setName("Market (optional)")
-      .setDesc("kalshi:TICKER, polymarket:slug, manifold:slug, or a kalshi.com, polymarket.com or manifold.markets link. Its price is saved next to yours so you can be scored against it.")
+      .setDesc("kalshi:TICKER, polymarket:slug, manifold:slug, or a kalshi.com, polymarket.com or manifold.markets link. Its price is saved next to yours so you can be scored against it. For multiple choice, a Kalshi or Polymarket event.")
       .addText((t) => {
-        t.setPlaceholder("polymarket:will-…").setValue(this.marketInput).onChange((v) => { this.marketInput = v; this.info = null; this.outcome = undefined; this.renderInfo(); });
-        t.inputEl.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); void this.doLookup(); } });
+        t.setPlaceholder("polymarket:will-…").setValue(this.marketInput).onChange((v) => {
+          this.marketInput = v; this.info = null; this.outcome = undefined;
+          if (this.event) { this.event = null; this.picks = []; this.renderPicker(); this.freeOptions(); }
+          this.renderInfo();
+        });
+        t.inputEl.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); void this.lookupNow(); } });
         t.inputEl.addClass("fj-wide");
       })
-      .addButton((b) => b.setButtonText("Look up").onClick(() => void this.doLookup()));
+      .addButton((b) => b.setButtonText("Look up").onClick(() => void this.lookupNow()));
+    marketSetting.settingEl.addClass("fj-market-setting");
     this.infoEl = contentEl.createDiv({ cls: "fj-info" });
-    binaryEls.push(marketSetting.settingEl, this.infoEl);
 
     this.outcomeSetting = new Setting(contentEl).setName("Outcome").setDesc("Which side your probability is for.")
       .addDropdown((d) => { this.outcomeDrop = d; d.onChange((v) => { this.outcome = v; void this.doLookup(); }); });
@@ -135,6 +154,9 @@ export class NewForecastModal extends Modal {
     binaryEls.push(probabilitySetting(contentEl, "Your probability", "Chance it resolves YES, e.g. 35%, or odds: 3:1, 1 in 4, +150.", "35%",
       (v) => (this.pInput = v)).settingEl);
     multiEl = contentEl.createDiv();
+    this.pickerEl = multiEl.createDiv({ cls: "fj-picker" });
+    this.pickerEl.hide();
+    this.optionsEl = multiEl.createDiv();
     multiEl.hide();
 
     new Setting(contentEl).setName("Resolves on").setDesc("When you expect to know the answer.").then((s) => {
@@ -159,11 +181,103 @@ export class NewForecastModal extends Modal {
     if (this.marketInput) void this.doLookup();
   }
 
+  private blind() { return this.host.blindMode?.() ?? false; }
+
   private renderInfo(msg?: string, isError = false) {
     this.infoEl.empty();
     this.infoEl.toggleClass("fj-error", isError);
     if (msg) { this.infoEl.setText(msg); return; }
-    if (this.info) this.infoEl.setText(describeMarket(this.info, this.host.blindMode?.() ?? false));
+    if (this.multi) { if (this.event) this.infoEl.setText(describeEvent(this.event)); return; }
+    if (this.info) this.infoEl.setText(describeMarket(this.info, this.blind()));
+  }
+
+  private lookupNow(): Promise<unknown> { return this.multi ? this.doEventLookup() : this.doLookup(); }
+
+  /** Options you name yourself (no event), keeping any you'd already typed. */
+  private freeOptions() {
+    const rows = this.options && !this.options.fixed ? this.options.rows : [{ name: "", p: "" }, { name: "", p: "" }, { name: "", p: "" }];
+    this.options = new OptionsEditor(this.optionsEl, rows);
+  }
+
+  /** Options from the picked answers, keeping the probabilities you'd typed for the ones still there. */
+  private syncOptions() {
+    if (!this.event) return;
+    const built = eventOptions(this.event, this.picks);
+    const names = typeof built === "string" ? [] : built.options;
+    this.options = new OptionsEditor(this.optionsEl, carryOver(this.options?.rows ?? [], names), true);
+    if (typeof built === "string") this.optionsEl.createDiv({ cls: "fj-muted", text: built });
+  }
+
+  /** The event's answers as checkboxes: the ones you pick become options; the rest count as Other. */
+  private renderPicker() {
+    const el = this.pickerEl;
+    el.empty();
+    if (!this.event) { el.hide(); return; }
+    el.show();
+    const blind = this.blind();
+    const choices = answerChoices(this.event, blind);
+    el.createDiv({
+      cls: "fj-muted",
+      text: `Pick up to ${MAX_PICKED} answers to give a probability each; the others count as "${OTHER}".${blind ? " Prices are hidden until you save (blind mode)." : ""}`,
+    });
+    const SHOWN = 12;
+    const visible = this.showAll ? choices : choices.filter((c, i) => i < SHOWN || this.picks.includes(c.id));
+    const list = el.createDiv({ cls: "fj-picker-list" });
+    for (const c of visible) {
+      const row = list.createEl("label", { cls: "fj-picker-row" });
+      const box = row.createEl("input", { type: "checkbox" });
+      box.checked = this.picks.includes(c.id);
+      box.disabled = !box.checked && this.picks.length >= MAX_PICKED;
+      row.createSpan({ cls: "fj-picker-name", text: c.name });
+      if (!blind) row.createSpan({ cls: "fj-muted fj-num", text: fmtPct(c.p) });
+      box.addEventListener("change", () => {
+        const want = new Set(this.picks);
+        if (box.checked) want.add(c.id); else want.delete(c.id);
+        this.picks = choices.filter((a) => want.has(a.id)).map((a) => a.id);
+        this.renderPicker();
+        this.syncOptions();
+      });
+    }
+    if (visible.length < choices.length) {
+      new ButtonComponent(el).setButtonText(`Show all ${choices.length} answers`).onClick(() => { this.showAll = true; this.renderPicker(); });
+    }
+  }
+
+  private async doEventLookup(): Promise<MarketEvent | null> {
+    const parsed = parseMarketInput(this.marketInput);
+    if (typeof parsed === "string") { this.renderInfo(parsed, true); return null; }
+    this.renderInfo("Looking up…");
+    try {
+      const e = await lookupEvent(parsed, this.host.kalshiBase());
+      const problem = eventProblem(e);
+      if (problem) throw new Error(problem);
+      const same = this.event?.spec.provider === e.spec.provider && this.event.spec.id === e.spec.id;
+      this.event = e;
+      this.eventAt = Date.now();
+      // Picked by price, most likely first, except in blind mode, where that would give the market away.
+      this.picks = same ? keepPicks(e, this.picks, this.blind()) : this.blind() ? [] : defaultPicks(e);
+      if (!same) this.showAll = false;
+      this.renderInfo();
+      if (!this.question.trim() || this.question === this.autoQuestion) {
+        this.question = this.autoQuestion = e.title;
+        this.questionText.setValue(e.title);
+      }
+      if (!this.resolves || this.resolves === this.autoResolves) {
+        this.resolves = this.autoResolves = e.endDate ?? "";
+        this.resolvesInput.value = this.resolves;
+      }
+      this.renderPicker();
+      this.syncOptions();
+      return e;
+    } catch (err) {
+      const had = !!this.event;
+      this.event = null;
+      this.picks = [];
+      this.renderPicker();
+      if (had) this.freeOptions();
+      this.renderInfo((err as Error).message, true);
+      return null;
+    }
   }
 
   private async doLookup(): Promise<MarketInfo | null> {
@@ -204,18 +318,36 @@ export class NewForecastModal extends Modal {
   }
 
   private async submitMulti() {
-    const parsed = parseMultiInput(this.options?.rows ?? []);
-    if (typeof parsed === "string") { this.errorEl.setText(parsed); return; }
     if (!this.question.trim()) { this.errorEl.setText("Enter the question."); return; }
+    const linked = !!this.marketInput.trim();
+    if (linked && !this.event) { this.errorEl.setText("Look up the event first, or clear the market field."); return; }
+    const first = parseMultiInput(this.options?.rows ?? []);
+    if (typeof first === "string") { this.errorEl.setText(first); return; }
     this.createBtn.setDisabled(true);
     try {
+      let ev: MarketEvent | null = null;
+      if (linked) {
+        // Re-read the prices at the moment of committing so the pair is simultaneous.
+        ev = this.event && Date.now() - this.eventAt < LOOKUP_FRESH_MS ? this.event : await this.doEventLookup();
+        if (!ev) { this.errorEl.setText("Couldn't read the event. Fix it or clear the market field."); return; }
+      }
+      const built = ev ? eventOptions(ev, this.picks) : undefined;
+      if (typeof built === "string") { this.errorEl.setText(built); return; }
+      const parsed = parseMultiInput(this.options?.rows ?? []);
+      if (typeof parsed === "string") { this.errorEl.setText(parsed); return; }
+      if (built && parsed.options.join("\u0000") !== built.options.join("\u0000")) {
+        this.errorEl.setText("The event's answers changed. Check the options and save again.");
+        return;
+      }
+      const ms = ev && built ? marketProbs(ev, built.optionMarkets) : undefined;
       const file = await createForecast(this.app, this.host.folder(), {
         question: this.question.trim(), forecast: Math.max(...parsed.probs), options: parsed.options, probs: parsed.probs,
+        ...(ev && built ? { market: ev.spec, optionMarkets: built.optionMarkets, marketProbs: ms, blind: this.blind() } : {}),
         resolves: this.resolves || undefined, topic: this.topic || undefined, reasoning: this.reasoning,
       });
       this.close();
       await this.app.workspace.getLeaf(false).openFile(file);
-      new Notice(`Forecast saved: ${parsed.options.length} options`);
+      new Notice(savedMultiMessage(parsed.options, ms, this.blind()), ms ? 8000 : undefined);
     } catch (e) {
       this.errorEl.setText((e as Error).message);
     } finally {
@@ -245,11 +377,11 @@ export class NewForecastModal extends Modal {
         resolves: this.resolves || undefined,
         topic: this.topic || undefined,
         reasoning: this.reasoning,
-        blind: this.host.blindMode?.() ?? false,
+        blind: this.blind(),
       });
       this.close();
       await this.app.workspace.getLeaf(false).openFile(file);
-      new Notice(savedMessage(p, info?.p, this.host.blindMode?.() ?? false), 8000);
+      new Notice(savedMessage(p, info?.p, this.blind()), 8000);
     } catch (e) {
       this.errorEl.setText((e as Error).message);
     } finally {
@@ -345,10 +477,16 @@ export class UpdateForecastModal extends Modal {
       const parsed = parseMultiInput(editor.rows);
       if (typeof parsed === "string") { err.setText(parsed); return; }
       b.setDisabled(true);
+      // Linked to an event: read the market's probabilities now, so the pair is simultaneous.
+      let ms: number[] | undefined;
+      if (this.f.market && this.f.optionMarkets) {
+        try { ms = marketProbs(await lookupEvent(this.f.market, this.host.kalshiBase()), this.f.optionMarkets); }
+        catch (e) { err.setText(`Couldn't read the market (${(e as Error).message}). Try again.`); b.setDisabled(false); return; }
+      }
       if (!(await this.saveResolves(err))) { b.setDisabled(false); return; }
       try {
-        await updateMulti(this.app, this.file, parsed.probs, this.note.trim() || undefined);
-        new Notice("Forecast updated");
+        await updateMulti(this.app, this.file, parsed.probs, this.note.trim() || undefined, ms);
+        new Notice(savedMultiMessage(options, ms).replace("Forecast saved", "Forecast updated"));
         this.close();
       } catch (e) { err.setText((e as Error).message); b.setDisabled(false); }
     }));
@@ -397,11 +535,23 @@ export class ResolveForecastModal extends Modal {
     contentEl.addClass("fj-modal");
     contentEl.createEl("p", { text: this.f.question, cls: "fj-q" });
     if (this.f.options) {
-      const pick = async (w: number | "void") => {
-        await resolveMulti(this.app, this.file, w, "manual");
+      const pick = async (w: number | "void", source = "manual") => {
+        await resolveMulti(this.app, this.file, w, source);
         new Notice(`Resolved ${w === "void" ? "VOID" : this.f.options![w]}`);
         this.close();
       };
+      if (this.f.market && this.f.optionMarkets) {
+        const marketEl = contentEl.createDiv({ cls: "fj-info", text: "Checking the market…" });
+        const spec = this.f.market, ids = this.f.optionMarkets, options = this.f.options;
+        lookupEvent(spec, this.host.kalshiBase()).then((e) => {
+          const r = eventResolution(e, ids);
+          marketEl.empty();
+          if (!r) { marketEl.setText("The event hasn't resolved yet. You can still resolve manually."); return; }
+          const w = "winner" in r ? r.winner : "void";
+          marketEl.setText(`The event resolved: ${w === "void" ? "VOID" : options[w]}. `);
+          new ButtonComponent(marketEl).setButtonText("Use market result").setCta().onClick(() => void pick(w, spec.provider));
+        }).catch((e) => marketEl.setText(`Couldn't check the market: ${(e as Error).message}`));
+      }
       const s = new Setting(contentEl).setClass("fj-stack").setName("Which happened?");
       this.f.options.forEach((o, i) => {
         s.addButton((b) => { b.setButtonText(o).onClick(() => void pick(i)); });

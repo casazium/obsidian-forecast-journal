@@ -1,11 +1,14 @@
 import { TFile } from "obsidian";
-import { checkMarket } from "./markets";
+import { checkEvent, checkMarket } from "./markets";
 import { JournalHost } from "./modals";
-import { listForecasts, resolveForecast } from "./store";
+import { listForecasts, resolveForecast, resolveMulti } from "./store";
 
 export interface ResolverHost extends JournalHost {
-  /** Remember the latest market price seen for an open forecast (for drift reminders). */
-  recordObserved(path: string, p: number): void;
+  /**
+   * Remember the latest market price seen for an open forecast (for drift reminders): one number for
+   * yes/no, one per option for multiple choice.
+   */
+  recordObserved(path: string, p: number | number[]): void;
   saveState(): Promise<void>;
   notifyChanged(): void;
 }
@@ -44,15 +47,25 @@ export function checkAllResolutions(host: ResolverHost): Promise<CheckReport> {
     for (const f of open) {
       report.checked++;
       try {
-        const r = await checkMarket(f.market!, host.kalshiBase());
-        if (r.resolution) {
-          const file = host.app.vault.getAbstractFileByPath(f.path);
-          if (file instanceof TFile) {
+        const file = host.app.vault.getAbstractFileByPath(f.path);
+        if (f.options && f.optionMarkets) {
+          // A multiple-choice forecast's market is an event (see events.ts).
+          const r = await checkEvent(f.market!, f.optionMarkets, host.kalshiBase());
+          if (r.resolution && file instanceof TFile) {
+            const w = "winner" in r.resolution ? r.resolution.winner : "void";
+            await resolveMulti(host.app, file, w, f.market!.provider);
+            report.resolved.push({ question: f.question, result: w === "void" ? "void" : f.options[w], path: f.path });
+          } else if (!r.resolution && r.ps) {
+            host.recordObserved(f.path, r.ps);
+          }
+        } else {
+          const r = await checkMarket(f.market!, host.kalshiBase());
+          if (r.resolution && file instanceof TFile) {
             await resolveForecast(host.app, file, r.resolution.result, f.market!.provider);
             report.resolved.push({ question: f.question, result: r.resolution.result, path: f.path });
+          } else if (!r.resolution && r.p !== undefined) {
+            host.recordObserved(f.path, r.p);
           }
-        } else if (r.p !== undefined) {
-          host.recordObserved(f.path, r.p);
         }
       } catch (e) {
         report.errors.push({ question: f.question, error: (e as Error).message });

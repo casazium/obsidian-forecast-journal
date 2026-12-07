@@ -8,6 +8,7 @@ import { ResolverHost, checkAllResolutions } from "./resolver";
 import { CHANCE_LOG, CalibrationBin, SPARSE_BIN, ScoringMode, Summary, summarize } from "./scoring";
 import { Forecast, fmtPct, isDue, today, yourForecastText } from "./schema";
 import { listForecasts } from "./store";
+import { HistoryPoint } from "./history";
 
 export interface DashboardHost extends ResolverHost, InlineHost {
   hub: MarketHub;
@@ -93,7 +94,6 @@ const b3 = (x?: number) => (x === undefined ? "—" : x.toFixed(3));
 const pctSkill = (x: number) => { const v = Math.abs(x) * 100; return `${v < 1 ? v.toFixed(1) : Math.round(v)}%`; };
 const chanceWords = (x: number) => (Math.abs(x) < 0.005 ? "same as" : `${pctSkill(x)} ${x > 0 ? "better than" : "worse than"}`);
 
-/** Time-weighted mean of the market prices recorded with each forecast (undefined if any is missing). */
 /**
  * Phones show this table as one card per row (styles.css: `.is-phone .fj-stack`), so label each cell
  * with its column's header. Call once the table's rows are in.
@@ -106,15 +106,24 @@ function stackOnPhones(table: HTMLTableElement) {
   });
 }
 
+/**
+ * Time-weighted mean of the market prices recorded with each forecast (undefined if any is missing).
+ * Multiple choice: of the market's probability for the option that won.
+ */
 function meanMarket(f: Forecast): number | undefined {
   const h = [...f.history].sort((a, b) => a.t - b.t);
-  if (!h.every((x) => x.m !== undefined)) return undefined;
+  const w0 = f.winner;
+  const mOf = (x: HistoryPoint) => (f.options ? (w0 !== undefined ? x.ms?.[w0] : undefined) : x.m);
+  if (!h.every((x) => mOf(x) !== undefined)) return undefined;
   const end = Math.max(f.resolvedAt ?? h[h.length - 1].t, h[h.length - 1].t);
   const w = h.map((x, i) => Math.max(0, (i + 1 < h.length ? h[i + 1].t : end) - x.t));
   const tot = w.reduce((a, b) => a + b, 0);
-  if (!tot) return h[h.length - 1].m;
-  return w.reduce((a, wi, i) => a + (wi / tot) * h[i].m!, 0);
+  if (!tot) return mOf(h[h.length - 1]);
+  return w.reduce((a, wi, i) => a + (wi / tot) * mOf(h[i])!, 0);
 }
+
+/** The market's probability for the option at `k`, or a dash. */
+const optionMarket = (ps: number[] | undefined, k: number) => (ps?.[k] !== undefined ? fmtPct(ps[k]) : "—");
 
 /** Live market price in a table cell; only streams while the cell is on screen. */
 class LiveCell extends Component {
@@ -418,10 +427,22 @@ export class ForecastDashboard extends MarkdownRenderChild {
       if (f.excluded) q.createSpan({ cls: "fj-chip fj-chip-muted", text: "not scored" });
       const you = tr.createEl("td", { text: yourForecastText(f), cls: "fj-num" });
       if (f.options && f.probs) you.title = f.options.map((o, i) => `${o}: ${fmtPct(f.probs![i], 1)}`).join("\n");
-      tr.createEl("td", { text: fmtPct(f.marketP), cls: "fj-num" });
-      const now = tr.createEl("td", { cls: "fj-num" });
-      if (f.market) this.inner!.addChild(new LiveCell(now, f.market, this.host.hub, f.forecast));
-      else now.setText("—");
+      if (f.options && f.probs) {
+        // A linked multiple-choice forecast: the market on your most likely option, then and at the last check.
+        const k = f.probs.indexOf(Math.max(...f.probs));
+        const obs = this.host.observed()[f.path];
+        const then = tr.createEl("td", { text: f.optionMarkets ? optionMarket(f.marketProbs, k) : "—", cls: "fj-num" });
+        const now = tr.createEl("td", { text: f.optionMarkets ? optionMarket(obs?.ps?.length === f.options.length ? obs.ps : undefined, k) : "—", cls: "fj-num" });
+        if (f.optionMarkets) {
+          then.title = `The market on ${f.options[k]} when you last forecast`;
+          now.title = obs?.ps ? `The market on ${f.options[k]} at the last background check (${new Date(obs.at).toLocaleString()})` : "Not checked yet: runs in the background, or use Check resolutions";
+        }
+      } else {
+        tr.createEl("td", { text: fmtPct(f.marketP), cls: "fj-num" });
+        const now = tr.createEl("td", { cls: "fj-num" });
+        if (f.market) this.inner!.addChild(new LiveCell(now, f.market, this.host.hub, f.forecast));
+        else now.setText("—");
+      }
       tr.createEl("td", { text: f.resolves ?? "—", cls: f.resolves && f.resolves <= t ? "fj-num fj-overdue" : "fj-num" });
       const act = tr.createEl("td");
       act.createEl("button", { text: "Update", cls: "fj-small" }).onclick = () => {
@@ -452,11 +473,11 @@ export class ForecastDashboard extends MarkdownRenderChild {
       tr.createEl("td", { text: r.outcome });
       const you = tr.createEl("td", { text: fmtPct(r.p), cls: "fj-num" });
       if (r.f.options) you.title = "Multiple choice: your probability for the option that happened";
-      const mAvg = tw ? meanMarket(r.f) : r.f.marketP;
+      const mAvg = tw ? meanMarket(r.f) : r.f.options ? (r.f.winner !== undefined ? r.f.marketProbs?.[r.f.winner] : undefined) : r.f.marketP;
       tr.createEl("td", { text: fmtPct(mAvg), cls: "fj-num" });
       const n = r.f.history.length;
       const hist = tr.createEl("td", { text: String(n), cls: "fj-num" });
-      hist.title = r.f.history.map((h) => `${new Date(h.t).toLocaleString()}: you ${h.ps ? h.ps.map((p) => fmtPct(p)).join(" / ") : fmtPct(h.p)}${h.m !== undefined ? `, market ${fmtPct(h.m)}` : ""}`).join("\n");
+      hist.title = r.f.history.map((h) => `${new Date(h.t).toLocaleString()}: you ${h.ps ? h.ps.map((p) => fmtPct(p)).join(" / ") : fmtPct(h.p)}${h.ms ? `, market ${h.ms.map((p) => fmtPct(p)).join(" / ")}` : h.m !== undefined ? `, market ${fmtPct(h.m)}` : ""}`).join("\n");
       tr.createEl("td", { text: b3(r.you), cls: "fj-num" });
       tr.createEl("td", { text: b3(r.market), cls: "fj-num" });
       const verdict = r.market === undefined ? "" : r.you < r.market ? "✓ you" : r.you > r.market ? "market" : "tie";

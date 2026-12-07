@@ -111,6 +111,12 @@ function drawMultiChart(el: HTMLElement, m: ChartModel, g: ChartFrame) {
     item.createSpan({ cls: `fj-fc-swatch is-opt-${i}` });
     item.createSpan({ text: o.name });
   });
+  const hasMarket = opts.some((o) => o.market.length);
+  if (hasMarket) {
+    const item = legend.createSpan({ cls: "fj-fc-key" });
+    item.createSpan({ cls: "fj-fc-swatch is-mkt-key" });
+    item.createSpan({ text: "Market (dashed)" });
+  }
   legend.createSpan({ cls: "fj-muted fj-fc-note", text: "Each value holds until the next update, as it's scored." });
 
   const wrap = el.createDiv({ cls: "fj-fc-plot" });
@@ -118,12 +124,15 @@ function drawMultiChart(el: HTMLElement, m: ChartModel, g: ChartFrame) {
   const y = (p: number) => T + (1 - p) * PH;
   const svg = svgEl("svg", {
     viewBox: `0 0 ${W} ${H}`, class: "fj-svg", role: "img", tabindex: 0,
-    "aria-label": `Your probability for each of ${opts.length} options over time, ${m.points.length} update${m.points.length === 1 ? "" : "s"}. Use the arrow keys to step through them; the table below has every value.`,
+    "aria-label": `Your probability${hasMarket ? " and the market's" : ""} for each of ${opts.length} options over time, ${m.points.length} update${m.points.length === 1 ? "" : "s"}. Use the arrow keys to step through them; the table below has every value.`,
   });
   wrap.appendChild(svg);
   drawFrame(svg, g, m, x, y);
 
-  // Later options first, so the first option sits on top where lines overlap.
+  // Market lines first, under yours; later options first, so the first option sits on top where lines overlap.
+  for (let i = opts.length - 1; i >= 0; i--) {
+    if (opts[i].market.length) svgEl("path", { d: stepPath(opts[i].market, x, y), class: `fj-fc-line is-opt-${i} is-mkt` }, svg);
+  }
   for (let i = opts.length - 1; i >= 0; i--) svgEl("path", { d: stepPath(opts[i].steps, x, y), class: `fj-fc-line is-opt-${i}` }, svg);
   for (let i = opts.length - 1; i >= 0; i--) {
     for (const pt of m.points) svgEl("circle", { cx: x(pt.t), cy: y(pt.ps![i]), r: 4, class: `fj-fc-dot is-opt-${i}` }, svg);
@@ -140,7 +149,8 @@ function drawMultiChart(el: HTMLElement, m: ChartModel, g: ChartFrame) {
     opts.forEach((o, k) => {
       const r = tip.createDiv({ cls: "fj-fc-tip-row" });
       r.createSpan({ cls: `fj-fc-swatch is-opt-${k}` });
-      r.createSpan({ text: `${o.name} ${fmtPct(m.points[i].ps![k])}` });
+      const ms = m.points[i].ms;
+      r.createSpan({ text: `${o.name} ${fmtPct(m.points[i].ps![k])}${ms ? ` · market ${fmtPct(ms[k])}` : ""}` });
     });
   });
 
@@ -153,7 +163,7 @@ function drawMultiChart(el: HTMLElement, m: ChartModel, g: ChartFrame) {
   for (const p of m.points) {
     const tr = tb.createEl("tr");
     tr.createEl("td", { text: stamp(p.t), cls: "fj-num" });
-    for (const v of p.ps!) tr.createEl("td", { text: fmtPct(v, 1), cls: "fj-num" });
+    p.ps!.forEach((v, k) => tr.createEl("td", { text: `${fmtPct(v, 1)}${p.ms ? ` · mkt ${fmtPct(p.ms[k], 1)}` : ""}`, cls: "fj-num" }));
   }
   if (m.end.kind !== "now") {
     const tr = tb.createEl("tr", { cls: "fj-muted" });

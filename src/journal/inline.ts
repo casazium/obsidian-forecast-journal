@@ -172,7 +172,8 @@ export function renderChip(el: HTMLElement, raw: string, sourcePath: string, hos
     }
     if (f.status === "void") { el.createSpan({ cls: "fj-inline-meta", text: "void" }); return; }
 
-    if (f.market) {
+    // A multiple-choice forecast's market is a whole event, which has no single live price.
+    if (f.market && !f.options) {
       const live = el.createSpan({ cls: "fj-inline-meta", text: "mkt …" });
       // Subscribe only once the chip is actually on screen, so a chip that never gets attached
       // (or whose owner forgets to unload it) can't keep a feed running.

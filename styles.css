@@ -132,6 +132,9 @@
 .fj-fc-line.is-opt-5 { stroke: var(--fj-opt-5); } .fj-fc-dot.is-opt-5 { fill: var(--fj-opt-5); } .fj-fc-swatch.is-opt-5 { border-top-color: var(--fj-opt-5); }
 .fj-fc-line.is-opt-6 { stroke: var(--fj-opt-6); } .fj-fc-dot.is-opt-6 { fill: var(--fj-opt-6); } .fj-fc-swatch.is-opt-6 { border-top-color: var(--fj-opt-6); }
 .fj-fc-line.is-opt-7 { stroke: var(--fj-opt-7); } .fj-fc-dot.is-opt-7 { fill: var(--fj-opt-7); } .fj-fc-swatch.is-opt-7 { border-top-color: var(--fj-opt-7); }
+/* Multiple choice linked to a market: the market's line for each option, dashed and fainter, under yours. */
+.fj-fc-line.is-mkt { stroke-dasharray: 5 4; stroke-width: 1.5; opacity: 0.75; }
+.fj-fc-swatch.is-mkt-key { border-top-style: dashed; border-top-color: var(--text-muted); }
 .fj-options-list { display: flex; flex-direction: column; gap: var(--size-4-1); }
 .fj-option { display: flex; align-items: center; gap: var(--size-4-2); }
 .fj-option .fj-option-name { flex: 1 1 auto; min-width: 0; }
@@ -140,6 +143,14 @@
 .fj-options-total { margin-top: var(--size-4-1); font-size: var(--font-ui-small); }
 .fj-options-total.fj-error { color: var(--text-error); }
 .fj-options { margin-bottom: var(--size-4-3); }
+.fj-picker { margin-bottom: var(--size-4-3); }
+.fj-picker-list { display: flex; flex-direction: column; max-height: 16em; overflow-y: auto; margin: var(--size-4-2) 0; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); padding: var(--size-4-1); }
+.fj-picker-row { display: flex; align-items: center; gap: var(--size-4-2); padding: var(--size-4-1) var(--size-4-2); border-radius: var(--radius-s); cursor: pointer; }
+.fj-picker-row:hover { background: var(--background-modifier-hover); }
+.fj-picker-row input { margin: 0; flex: none; }
+.fj-picker-row input:disabled + .fj-picker-name { color: var(--text-faint); }
+.fj-picker-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.fj-picker-row .fj-num { flex: none; }
 .fj-modal .fj-stack { flex-wrap: wrap; }
 .fj-modal .fj-stack .setting-item-info { flex-basis: 100%; margin: 0 0 var(--size-4-2); }
 .fj-modal .fj-stack .setting-item-control { flex-basis: 100%; justify-content: flex-start; }

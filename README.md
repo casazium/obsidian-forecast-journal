@@ -63,7 +63,26 @@ Requires Obsidian 1.8.7 or later. Desktop and mobile.
 For questions with one answer out of several ("Who wins the primary?"), set **Kind** to *Multiple
 choice* in **New forecast**: name 2 to 8 options and give each a probability (they must add up to 100%;
 *Split evenly* is a start). **Update** asks for every option's new probability, **Resolve** for the
-option that happened (or Void). They can't link a market and aren't available as inline `fc` forecasts.
+option that happened (or Void). They aren't available as inline `fc` forecasts.
+
+**Linking a market event.** A Kalshi event or Polymarket event with one market per answer ("Who will be the
+next Pope?") can back a multiple-choice forecast: paste its ticker, slug or page link in the market field
+and press *Look up*. You get a checklist of the answers still trading, the most likely ticked (up to 7);
+the answers you pick become options, and **Other** is added for everything you left out (and "none of
+them"). In blind mode the checklist is alphabetical, nothing is ticked and prices are hidden until you save.
+- The market's probability for each option is its answer's price, scaled down when the event's prices add
+  up to more than 100% (they carry a margin); Other gets what's left.
+- **Update** re-reads every price, so the pairs stay simultaneous, and the "market moved" reminder fires when
+  any option's price moves by your threshold.
+- **Resolution** is automatic: the option whose answer settles YES wins; an answer you didn't pick, or every
+  answer settling NO, means Other. Every answer voided (or a winner you have no option for, when there's no
+  Other) resolves void. While any answer still trades, or if more than one settles YES, it stays open for you.
+- The market gets its own multiple-choice Brier and log score, so these count in *You vs the market*. The
+  chart draws the market as a dashed line per option; the dashboard's open list shows the market for your
+  most likely option.
+- Refused: events where more than one answer can win, events with fewer than two answers trading, and
+  Manifold. Live prices in inline chips and ```` ```market ```` blocks still cover single markets only, and
+  an existing forecast can't be linked to an event afterwards.
 
 In the note, `options` lists the answers and `forecast` one probability per option in the same order;
 `result` is the winning option's name:
@@ -73,6 +92,17 @@ forecast: [0.5, 0.3, 0.2]
 history:
   - "2026-12-06 11:04 · me 50% / 30% / 20%"
 result: Bob
+```
+A linked forecast also has `market` (the event), `option_markets` (each option's market, `""` for Other)
+and `market_p` / `market_p_initial` as lists, and its history lines carry the market's numbers:
+```yaml
+market: kalshi:KXNEXTPOPE-35
+options: [Pietro Parolin, Luis Tagle, Other]
+option_markets: [KXNEXTPOPE-35-PPAR, KXNEXTPOPE-35-LTAG, ""]
+forecast: [0.3, 0.2, 0.5]
+market_p: [0.25, 0.18, 0.57]
+history:
+  - "2026-12-06 11:04 · me 30% / 20% / 50% · mkt 25% / 18% / 57%"
 ```
 Hand-edited probabilities may be off 100% by up to 2 points (they're rescaled); a note whose
 probabilities don't fit its options is ignored until fixed.
@@ -243,9 +273,11 @@ harder than Brier, and is shown against the market's when both were scored.
 
 ## Network use (disclosure)
 - **Kalshi**: `GET {base}/markets/{ticker}` (public REST). Live embeds poll every 30s (configurable). A
-  kalshi.com page link ends in an event ticker: looking it up also reads `GET {base}/events/{ticker}`.
+  kalshi.com page link ends in an event ticker: looking it up also reads `GET {base}/events/{ticker}`, which
+  multiple-choice forecasts linked to an event also use for lookup, updates and resolution.
 - **Polymarket**: `gamma-api.polymarket.com` (market lookup; resolution via `?slug=…&closed=true`, which is
-  not CDN-cached), `clob.polymarket.com/midpoint` (current price at forecast time), and the public WebSocket
+  not CDN-cached), `gamma-api.polymarket.com/events/slug/{slug}` (events behind multiple-choice forecasts),
+  `clob.polymarket.com/midpoint` (current price at forecast time), and the public WebSocket
   `wss://ws-subscriptions-clob.polymarket.com/ws/market` for live embeds.
 - **Manifold**: `GET api.manifold.markets/v0/slug/{slug}` (public REST) for lookup, resolution and live
   embeds, which poll on the same interval as Kalshi. Practice mode, only when you use it:
@@ -266,7 +298,8 @@ harder than Brier, and is shown against the market's when both were scored.
 - `src/journal/`: `schema.ts` (note format), `history.ts` (history field, migration from Log),
   `scoring.ts` (Brier, log score, skill, time-weighted, calibration, decomposition, topics, horizons, exclusions), `chart-model.ts` + `forecast-chart.ts`
   (per-forecast chart), `attention.ts` (reminder rules), `markets.ts`
-  (lookup / snapshot / resolution), `store.ts` (create / update / resolve / import notes), `csv.ts` +
+  (lookup / snapshot / resolution), `events.ts` (market events behind multiple-choice forecasts: options,
+  market probabilities, resolution), `store.ts` (create / update / resolve / import notes), `csv.ts` +
   `export.ts` (CSV export), `importers.ts` (Fatebook / PredictionBook parsers), `bases.ts` (the ready-made
   Bases file), `practice.ts` + `practice-modal.ts` (practice on resolved Manifold questions), `inline-parse.ts` +
   `inline.ts` (inline chips: Reading view post-processor and Live Preview CodeMirror widget), `modals.ts`,

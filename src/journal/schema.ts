@@ -20,12 +20,22 @@ import { HistoryPoint, parseHistory, parseStamp, synthesizeHistory } from "./his
  *   exclude_from_stats: true            # optional: keep out of every score on the dashboard
  *   blind: true                         # made in blind mode, without seeing the market price
  *
- * Multiple choice (no market): `options` lists the answers, `forecast` / `forecast_initial` hold one
- * probability per option in the same order (summing to 100%), and `result` names the option that won.
+ * Multiple choice: `options` lists the answers, `forecast` / `forecast_initial` hold one probability per
+ * option in the same order (summing to 100%), and `result` names the option that won.
  *
  *   options: [Alice, Bob, Carol]
  *   forecast: [0.5, 0.3, 0.2]
  *   result: Bob
+ *
+ * It can be linked to a market event (a Kalshi event or Polymarket event where only one answer can win):
+ * `market` names the event, `option_markets` the market behind each option ("" for the Other option,
+ * which covers every answer you didn't pick), and `market_p` / `market_p_initial` the market's
+ * probability for each option.
+ *
+ *   market: kalshi:KXNEWPOPE-70
+ *   options: [Pietro Parolin, Luis Antonio Tagle, Other]
+ *   option_markets: [KXNEWPOPE-70-PPAR, KXNEWPOPE-70-LANT, ""]
+ *   market_p: [0.05, 0.07, 0.88]
  *
  * Scoring always pairs `forecast` with `market_p` taken at the same moment, so
  * "you vs the market" compares like with like.
@@ -64,6 +74,13 @@ export interface Forecast {
   probs?: number[];
   probsInitial?: number[];
   winner?: number;
+  /**
+   * Multiple choice linked to a market event (`market` then names the event): the market behind each
+   * option ("" for Other), and the market's latest and first probability for each option.
+   */
+  optionMarkets?: string[];
+  marketProbs?: number[];
+  marketProbsInitial?: number[];
   /** Every committed (you, market) pair, oldest first. Never empty. */
   history: HistoryPoint[];
   /** False when `history` was reconstructed because the note has no `history` field yet. */
@@ -202,6 +219,19 @@ export function parseProbs(v: unknown, n: number): number[] | undefined {
   return ps.map((p) => Math.round((p / sum) * 1e10) / 1e10);
 }
 
+/**
+ * One market id per option, as written in `option_markets`: each a ticker or slug, or "" for the Other
+ * option (at most one). Undefined unless the count matches and at least one option has a market.
+ */
+export function parseOptionMarkets(v: unknown, n: number): string[] | undefined {
+  if (!Array.isArray(v) || v.length !== n) return undefined;
+  const ids = v.map((x) => (typeof x === "string" ? x.trim() : x === null || x === undefined ? "" : undefined));
+  if (ids.some((x) => x === undefined)) return undefined;
+  const named = (ids as string[]).filter(Boolean);
+  if (!named.length || ids.length - named.length > 1 || new Set(named).size !== named.length) return undefined;
+  return ids as string[];
+}
+
 const isMultiFm = (fm: Record<string, unknown>) => fm.options !== undefined && fm.options !== null;
 
 /** Build a Forecast from frontmatter, or null if this note isn't a (valid) forecast. */
@@ -260,19 +290,29 @@ function multiFromFrontmatter(path: string, basename: string, fm: Record<string,
   const status: Forecast["status"] = (str(fm.status) ?? "").toLowerCase() === "void" ? "void" : w >= 0 ? "resolved" : "open";
   const created = date(fm.created);
   const updated = str(fm.updated);
+  // A market only counts with a market per option; then the market's probabilities are read too.
+  const event = parseMarketField(fm.market, undefined);
+  const optionMarkets = event && event.provider !== "manifold" ? parseOptionMarkets(fm.option_markets, options.length) : undefined;
+  const linked = !!optionMarkets;
+  const marketProbs = linked ? parseProbs(fm.market_p, options.length) : undefined;
+  const marketProbsInitial = linked ? parseProbs(fm.market_p_initial, options.length) : undefined;
   // History entries must have one value per option; anything else (a stray yes/no entry) is ignored.
-  const stored = parseHistory(fm.history).filter((h) => h.ps?.length === options.length);
+  const stored = parseHistory(fm.history).filter((h) => h.ps?.length === options.length)
+    .map((h) => (linked || !h.ms ? h : { t: h.t, p: h.p, ps: h.ps }));
   let history = stored;
   if (!history.length) {
     const t0 = parseStamp(created ?? "") ?? parseStamp(updated ?? ""), t1 = parseStamp(updated ?? "") ?? t0;
-    const pt = (t: number, ps: number[]) => ({ t, p: Math.max(...ps), ps });
-    history = t0 === undefined || t1 === undefined ? [pt(0, probs)]
-      : probsInitial && t1 > t0 && probsInitial.some((p, i) => p !== probs[i]) ? [pt(t0, probsInitial), pt(t1, probs)] : [pt(Math.max(t0, t1), probs)];
+    const pt = (t: number, ps: number[], ms?: number[]) => ({ t, p: Math.max(...ps), ps, ...(ms ? { ms } : {}) });
+    const first = marketProbsInitial ?? marketProbs;
+    history = t0 === undefined || t1 === undefined ? [pt(0, probs, marketProbs)]
+      : probsInitial && t1 > t0 && probsInitial.some((p, i) => p !== probs[i]) ? [pt(t0, probsInitial, first), pt(t1, probs, marketProbs)]
+      : [pt(Math.max(t0, t1), probs, marketProbs)];
   }
   return {
     path,
     basename,
     question: str(fm.question) ?? basename,
+    ...(linked ? { market: event, optionMarkets } : {}),
     forecast: Math.max(...probs),
     forecastInitial: probsInitial ? Math.max(...probsInitial) : undefined,
     created,
@@ -285,9 +325,12 @@ function multiFromFrontmatter(path: string, basename: string, fm: Record<string,
     source: str(fm.resolution_source),
     origin: str(fm.origin),
     excluded: truthy(fm.exclude_from_stats),
+    ...(linked && truthy(fm.blind) ? { blind: true } : {}),
     history,
     hasStoredHistory: stored.length > 0,
     options,
+    ...(marketProbs ? { marketProbs } : {}),
+    ...(marketProbsInitial ? { marketProbsInitial } : {}),
     probs,
     ...(probsInitial ? { probsInitial } : {}),
     ...(status === "resolved" ? { winner: w } : {}),

@@ -3,7 +3,8 @@ import { MarketSpec } from "../types";
 import { brier, mcBrier, timeWeighted } from "./scoring";
 import { HistoryPoint, formatPoint, parseHistory, stamp, synthesizeHistory } from "./history";
 import { ImportSource, ImportedForecast } from "./importers";
-import { Forecast, MAX_OPTIONS, fmtPct, fromFrontmatter, nowStamp, today } from "./schema";
+import { Forecast, MAX_OPTIONS, fmtPct, fromFrontmatter, nowStamp, parseOptionMarkets, today } from "./schema";
+import { roundToOne } from "./events";
 import { specToString } from "./markets";
 import { isIsoDate } from "./inline-parse";
 
@@ -46,11 +47,13 @@ async function uniquePath(app: App, folder: string, name: string): Promise<strin
   }
 }
 
-function logLine(kind: string, you?: number | number[], market?: number, note?: string): string {
+function logLine(kind: string, you?: number | number[], market?: number | number[], note?: string): string {
   const parts = [nowStamp(), kind];
-  if (Array.isArray(you)) parts.push(`me ${you.map((p) => fmtPct(p, 1)).join(" / ")}`);
+  const list = (ps: number[]) => ps.map((p) => fmtPct(p, 1)).join(" / ");
+  if (Array.isArray(you)) parts.push(`me ${list(you)}`);
   else if (you !== undefined) parts.push(`me ${fmtPct(you, 1)}`);
-  if (market !== undefined) parts.push(`market ${fmtPct(market, 1)}`);
+  if (Array.isArray(market)) parts.push(`market ${list(market)}`);
+  else if (market !== undefined) parts.push(`market ${fmtPct(market, 1)}`);
   return `- ${parts.join(" · ")}${note ? ` — ${note}` : ""}`;
 }
 
@@ -58,9 +61,15 @@ export interface NewForecast {
   question: string;
   /** Yes/no: your probability of YES. Ignored for multiple choice (give `options` and `probs`). */
   forecast: number;
-  /** Multiple choice: the options and one probability each, summing to 1. No market. */
+  /** Multiple choice: the options and one probability each, summing to 1. */
   options?: string[];
   probs?: number[];
+  /**
+   * Multiple choice linked to a market event (`market` is the event): the market behind each option ("" for
+   * Other), and the market's probability for each option at this moment, if it has prices.
+   */
+  optionMarkets?: string[];
+  marketProbs?: number[];
   market?: MarketSpec;
   marketP?: number;
   resolves?: string;
@@ -74,7 +83,16 @@ export interface NewForecast {
 
 const point = (p: number, m?: number): string =>
   formatPoint({ t: Date.now(), p: round(p), ...(m !== undefined ? { m: round(m) } : {}) });
-const multiPoint = (ps: number[]): string => formatPoint({ t: Date.now(), p: Math.max(...ps), ps });
+const multiPoint = (ps: number[], ms?: number[]): string => formatPoint({ t: Date.now(), p: Math.max(...ps), ps, ...(ms ? { ms } : {}) });
+
+/** Market probabilities for a multiple-choice forecast, one per option, summing to 1 (rounded), or undefined. */
+function checkMarketProbs(n: number, ms: number[] | undefined): number[] | undefined {
+  if (!ms) return undefined;
+  if (ms.length !== n || ms.some((p) => !(p >= 0 && p <= 1)) || Math.abs(ms.reduce((a, b) => a + b, 0) - 1) > 0.005) {
+    throw new Error("The market's probabilities don't fit the options.");
+  }
+  return roundToOne(ms);
+}
 
 /**
  * Option probabilities rounded to 4 places, nudging the largest so they still sum to exactly 1
@@ -138,19 +156,29 @@ export async function createForecast(app: App, folder: string, d: NewForecast): 
 async function createMulti(app: App, folder: string, d: NewForecast): Promise<TFile> {
   const options = d.options!.map((o) => o.trim());
   const probs = roundProbs(options, d.probs ?? []);
+  const linked = !!d.market && !!d.optionMarkets;
+  if (linked && (d.market!.provider === "manifold" || !parseOptionMarkets(d.optionMarkets, options.length))) {
+    throw new Error("Each option needs its market (and only Other may have none).");
+  }
+  const ms = linked ? checkMarketProbs(options.length, d.marketProbs) : undefined;
   const fm: Record<string, unknown> = {
     type: "forecast",
     question: d.question,
+    ...(linked ? { market: specToString(d.market!) } : {}),
     options,
+    ...(linked ? { option_markets: d.optionMarkets } : {}),
     forecast: probs,
+    ...(ms ? { market_p: ms } : {}),
     forecast_initial: probs,
+    ...(ms ? { market_p_initial: ms } : {}),
     created: today(),
     updated: nowStamp(),
     ...(d.resolves ? { resolves: d.resolves } : {}),
     ...(d.topic ? { topic: d.topic } : {}),
     ...(d.origin ? { origin: d.origin } : {}),
+    ...(d.blind && linked ? { blind: true } : {}),
     status: "open",
-    history: [multiPoint(probs)],
+    history: [multiPoint(probs, ms)],
   };
   const body = [
     "```forecast-chart", "```", "",
@@ -161,7 +189,7 @@ async function createMulti(app: App, folder: string, d: NewForecast): Promise<TF
     "- ",
     "",
     "## Log",
-    logLine("created", probs),
+    logLine("created", probs, ms),
     "",
   ].join("\n");
   const path = await uniquePath(app, folder, sanitizeName(d.question));
@@ -229,16 +257,17 @@ export async function resolveForecast(app: App, file: TFile, result: "yes" | "no
   const mkt = f.marketP !== undefined ? brier(f.marketP, yes) : undefined;
   // The metadata cache may not have caught up with the write above, so pass the resolution time explicitly.
   const tw = timeWeighted({ ...f, resolvedAt: Date.now() }, yes);
-  const verdictOf = (a: number, b?: number) => (b === undefined ? "" : a < b ? " You beat the market." : a > b ? " The market beat you." : " Tie with the market.");
   const lines = [
     `- Resolved **${label}** on ${today()}. Your last forecast was ${fmtPct(f.forecast, 1)}${f.marketP !== undefined ? `, the market ${fmtPct(f.marketP, 1)} at that time` : ""}.`,
-    `- Brier, last forecast: you ${you.toFixed(3)}${mkt !== undefined ? ` · market ${mkt.toFixed(3)}` : ""} (lower is better).${verdictOf(you, mkt)}`,
+    `- Brier, last forecast: you ${you.toFixed(3)}${mkt !== undefined ? ` · market ${mkt.toFixed(3)}` : ""} (lower is better).${verdict(you, mkt)}`,
   ];
   if (tw.points > 1) {
-    lines.push(`- Brier, averaged over time (${tw.points} forecasts, each counted for as long as it stood): you ${tw.you.toFixed(3)}${tw.market !== undefined ? ` · market ${tw.market.toFixed(3)}` : ""}.${verdictOf(tw.you, tw.market)}`);
+    lines.push(`- Brier, averaged over time (${tw.points} forecasts, each counted for as long as it stood): you ${tw.you.toFixed(3)}${tw.market !== undefined ? ` · market ${tw.market.toFixed(3)}` : ""}.${verdict(tw.you, tw.market)}`);
   }
   await appendReview(app, file, lines);
 }
+
+const verdict = (a: number, b?: number) => (b === undefined ? "" : a < b ? " You beat the market." : a > b ? " The market beat you." : " Tie with the market.");
 
 /** Adds the `## Review` section (once: never a second one). */
 async function appendReview(app: App, file: TFile, lines: string[]) {
@@ -250,18 +279,25 @@ async function appendReview(app: App, file: TFile, lines: string[]) {
   });
 }
 
-/** A multiple-choice forecast's new probabilities (one per option, summing to 1). */
-export async function updateMulti(app: App, file: TFile, probs: number[], note?: string) {
+/**
+ * A multiple-choice forecast's new probabilities (one per option, summing to 1), with the market's at the
+ * same moment when it's linked to an event (leave them out if the market had no price: the stale ones
+ * are then removed, never paired with the new forecast).
+ */
+export async function updateMulti(app: App, file: TFile, probs: number[], note?: string, marketProbs?: number[]) {
   const f = forecastForFile(app, file);
   if (!f?.options) throw new Error("Not a multiple-choice forecast.");
   const ps = roundProbs(f.options, probs);
+  const ms = f.optionMarkets ? checkMarketProbs(f.options.length, marketProbs) : undefined;
   const prior = f.history.filter((h) => h.t > 0);
   await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-    fm.history = [...prior.map(formatPoint), multiPoint(ps)];
+    fm.history = [...prior.map(formatPoint), multiPoint(ps, ms)];
     fm.forecast = ps;
+    if (ms) fm.market_p = ms;
+    else delete fm.market_p;
     fm.updated = nowStamp();
   });
-  await appendToSection(app, file, "## Log", logLine("updated", ps, undefined, note));
+  await appendToSection(app, file, "## Log", logLine("updated", ps, ms, note));
 }
 
 /** Resolve a multiple-choice forecast to the option at `winner`, or void it. */
@@ -281,11 +317,17 @@ export async function resolveMulti(app: App, file: TFile, winner: number | "void
   if (winner === "void") return;
   const resolved = { ...f, status: "resolved" as const, winner, resolvedAt: Date.now() };
   const tw = timeWeighted(resolved);
+  const ms = f.marketProbs, you = mcBrier(f.probs, winner), mkt = ms ? mcBrier(ms, winner) : undefined;
+  const even = (0.5 * (1 - 1 / f.options.length)).toFixed(3);
   const lines = [
-    `- Resolved **${name}** on ${today()}. Your last forecast gave it ${fmtPct(f.probs[winner], 1)} (${f.options.map((o, i) => `${o} ${fmtPct(f.probs![i], 1)}`).join(", ")}).`,
-    `- Brier, last forecast: ${mcBrier(f.probs, winner).toFixed(3)} (lower is better; spreading evenly over the ${f.options.length} options would score ${(0.5 * (1 - 1 / f.options.length)).toFixed(3)}).`,
+    `- Resolved **${name}** on ${today()}. Your last forecast gave it ${fmtPct(f.probs[winner], 1)} (${f.options.map((o, i) => `${o} ${fmtPct(f.probs![i], 1)}`).join(", ")})${ms ? `, the market ${fmtPct(ms[winner], 1)} at that time` : ""}.`,
+    mkt === undefined
+      ? `- Brier, last forecast: ${you.toFixed(3)} (lower is better; spreading evenly over the ${f.options.length} options would score ${even}).`
+      : `- Brier, last forecast: you ${you.toFixed(3)} · market ${mkt.toFixed(3)} (lower is better; spreading evenly would score ${even}).${verdict(you, mkt)}`,
   ];
-  if (tw.points > 1) lines.push(`- Brier, averaged over time (${tw.points} forecasts, each counted for as long as it stood): ${tw.you.toFixed(3)}.`);
+  if (tw.points > 1) {
+    lines.push(`- Brier, averaged over time (${tw.points} forecasts, each counted for as long as it stood): ${tw.market !== undefined ? `you ${tw.you.toFixed(3)} · market ${tw.market.toFixed(3)}.${verdict(tw.you, tw.market)}` : `${tw.you.toFixed(3)}.`}`);
+  }
   await appendReview(app, file, lines);
 }
 

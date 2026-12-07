@@ -41,11 +41,15 @@ const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.l
 
 /**
  * Scores of one history point once the forecast has resolved: yes/no by `yes`, multiple choice by the
- * forecast's winning option. Multiple choice never has a market price.
+ * forecast's winning option (the market's too, when the point has its probability for each option).
  */
 function pointScores(f: Forecast, pt: HistoryPoint, yes: boolean) {
   if (f.options && pt.ps && f.winner !== undefined) {
-    return { you: mcBrier(pt.ps, f.winner), log: logLoss(pt.ps[f.winner], true), market: undefined, marketLog: undefined };
+    const w = f.winner, ms = pt.ms?.length === pt.ps.length ? pt.ms : undefined;
+    return {
+      you: mcBrier(pt.ps, w), log: logLoss(pt.ps[w], true),
+      market: ms ? mcBrier(ms, w) : undefined, marketLog: ms ? logLoss(ms[w], true) : undefined,
+    };
   }
   return {
     you: brier(pt.p, yes), log: logLoss(pt.p, yes),
@@ -362,10 +366,16 @@ export function scoreOne(f: Forecast, mode: ScoringMode): ScoredForecast | null 
 function scoreMulti(f: Forecast, mode: ScoringMode): ScoredForecast | null {
   const w = f.winner, probs = f.probs;
   if (w === undefined || !probs) return null;
-  const latest = { you: mcBrier(probs, w), logYou: logLoss(probs[w], true) };
+  const ms = f.marketProbs?.length === probs.length ? f.marketProbs : undefined;
+  const latest = {
+    you: mcBrier(probs, w), logYou: logLoss(probs[w], true),
+    market: ms ? mcBrier(ms, w) : undefined, logMarket: ms ? logLoss(ms[w], true) : undefined,
+  };
   const time = timeWeighted(f);
   const ps = mode === "time" && time.meanPs ? time.meanPs : probs;
-  const active = mode === "time" ? { you: time.you, logYou: time.logYou, p: time.meanP } : { ...latest, p: probs[w] };
+  const active = mode === "time"
+    ? { you: time.you, market: time.market, logYou: time.logYou, logMarket: time.logMarket, p: time.meanP }
+    : { ...latest, p: probs[w] };
   return {
     f, yes: false, outcome: f.options![w], pairs: ps.map((p, i) => ({ p, yes: i === w })),
     latest, time, ...active, late: false,

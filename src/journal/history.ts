@@ -14,6 +14,8 @@ export interface HistoryPoint {
   m?: number;
   /** Multiple choice only: your probability for each option, in the note's `options` order. */
   ps?: number[];
+  /** Multiple choice linked to a market event: the market's probability for each option, same order. */
+  ms?: number[];
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -33,24 +35,33 @@ export function parseStamp(s: string): number | undefined {
 
 const pct = (p: number) => `${Number((p * 100).toFixed(2))}%`;
 
-/** "2026-12-06 11:04 · me 33% · mkt 41%", or for multiple choice "2026-12-06 11:04 · me 50% / 30% / 20%". */
+/**
+ * "2026-12-06 11:04 · me 33% · mkt 41%", or for multiple choice "2026-12-06 11:04 · me 50% / 30% / 20%",
+ * with " · mkt 45% / 35% / 20%" when it's linked to a market event.
+ */
 export function formatPoint(h: HistoryPoint): string {
   const me = h.ps ? h.ps.map(pct).join(" / ") : pct(h.p);
-  return `${stamp(h.t)} · me ${me}${h.m !== undefined ? ` · mkt ${pct(h.m)}` : ""}`;
+  const mkt = h.ps ? (h.ms?.length === h.ps.length ? h.ms.map(pct).join(" / ") : undefined) : h.m !== undefined ? pct(h.m) : undefined;
+  return `${stamp(h.t)} · me ${me}${mkt !== undefined ? ` · mkt ${mkt}` : ""}`;
 }
 
-const POINT_RE = /^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2})\s*·\s*me\s*([\d.]+%(?:\s*\/\s*[\d.]+%)*)(?:\s*·\s*mkt\s*([\d.]+)%)?/;
+const LIST = String.raw`[\d.]+%(?:\s*\/\s*[\d.]+%)*`;
+const POINT_RE = new RegExp(String.raw`^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2})\s*·\s*me\s*(${LIST})(?:\s*·\s*mkt\s*(${LIST}))?`);
+const pcts = (s: string) => s.split("/").map((x) => Number(x.trim().replace(/%$/, "")) / 100);
+const inRange = (xs: number[]) => xs.every((p) => p >= 0 && p <= 1);
 
 export function parsePoint(s: unknown): HistoryPoint | undefined {
   if (typeof s !== "string") return undefined;
   const m = POINT_RE.exec(s.trim());
   if (!m) return undefined;
   const t = parseStamp(m[1]);
-  const all = m[2].split("/").map((x) => Number(x.trim().replace(/%$/, "")) / 100);
-  const mk = m[3] !== undefined ? Number(m[3]) / 100 : undefined;
-  if (t === undefined || !all.every((p) => p >= 0 && p <= 1)) return undefined;
-  if (all.length > 1) return { t, p: Math.max(...all), ps: all }; // multiple choice has no market price
-  return { t, p: all[0], ...(mk !== undefined && mk >= 0 && mk <= 1 ? { m: mk } : {}) };
+  const all = pcts(m[2]);
+  const mk = m[3] !== undefined ? pcts(m[3]) : undefined;
+  if (t === undefined || !inRange(all)) return undefined;
+  // A market part that doesn't fit (wrong count, out of range) is dropped, keeping your own numbers.
+  const fits = mk !== undefined && mk.length === all.length && inRange(mk);
+  if (all.length > 1) return { t, p: Math.max(...all), ps: all, ...(fits ? { ms: mk } : {}) };
+  return { t, p: all[0], ...(fits ? { m: mk[0] } : {}) };
 }
 
 export function parseHistory(v: unknown): HistoryPoint[] {

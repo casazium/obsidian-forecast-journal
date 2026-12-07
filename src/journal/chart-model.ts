@@ -22,6 +22,8 @@ export interface ChartPoint {
   market?: number;
   /** Multiple choice: your probability for each option. */
   ps?: number[];
+  /** Multiple choice linked to a market event: the market's probability for each option. */
+  ms?: number[];
 }
 
 export interface Tick {
@@ -39,8 +41,11 @@ export interface ChartModel {
   points: ChartPoint[];
   /** Where the lines stop: the resolution, or now for an open forecast. */
   end: { t: number; kind: "resolved" | "void" | "now"; result?: "yes" | "no"; winner?: string };
-  /** Multiple choice: one step line per option, in the note's order (then `you` and `market` are unused). */
-  options?: { name: string; steps: Step[] }[];
+  /**
+   * Multiple choice: one step line per option, in the note's order (then `you` and `market` are unused),
+   * and the market's for each option where the points have it.
+   */
+  options?: { name: string; steps: Step[]; market: Step[] }[];
   /** Latest market price seen by a background check after the last forecast (open forecasts only). */
   observed?: { t: number; p: number };
   ticks: Tick[];
@@ -74,7 +79,11 @@ export function buildChartModel(f: Forecast, now: number, observed?: Observed): 
   });
 
   const multi = f.options && h.every((pt) => pt.ps?.length === f.options!.length)
-    ? f.options.map((name, k) => ({ name, steps: you.map((s, i) => ({ from: s.from, to: s.to, p: h[i].ps![k] })) }))
+    ? f.options.map((name, k) => ({
+      name,
+      steps: you.map((s, i) => ({ from: s.from, to: s.to, p: h[i].ps![k] })),
+      market: you.flatMap((s, i) => (h[i].ms ? [{ from: s.from, to: s.to, p: h[i].ms[k] }] : [])),
+    }))
     : undefined;
 
   const t0 = h[0].t;
@@ -82,7 +91,7 @@ export function buildChartModel(f: Forecast, now: number, observed?: Observed): 
   const t1 = Math.max(end.t, t0 + HOUR);
   return {
     t0, t1, you, market, end,
-    points: h.map((x) => ({ t: x.t, you: x.p, ...(x.m !== undefined ? { market: x.m } : {}), ...(multi ? { ps: x.ps } : {}) })),
+    points: h.map((x) => ({ t: x.t, you: x.p, ...(x.m !== undefined ? { market: x.m } : {}), ...(multi ? { ps: x.ps, ...(x.ms ? { ms: x.ms } : {}) } : {}) })),
     ...(multi ? { options: multi } : {}),
     ...(obs ? { observed: obs } : {}),
     ticks: timeTicks(t0, t1),

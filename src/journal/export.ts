@@ -20,7 +20,8 @@ export const HISTORY_COLUMNS = ["question", "file", "time", "you", "market"] as 
 
 /**
  * One row per forecast. Multiple choice: `options` lists them ("; " between), `forecast` and
- * `forecast_initial` give one probability per option in the same order, and `result` is the winner.
+ * `forecast_initial` give one probability per option in the same order (and `market_p` /
+ * `market_p_initial` the market's, when it's linked to an event), and `result` is the winner.
  * Scores follow the scoring mode (time-weighted or latest), are blank until it
  * resolves YES/NO, and are given even for excluded forecasts (the `excluded` column says which).
  */
@@ -30,7 +31,8 @@ export function forecastTable(all: Forecast[], mode: ScoringMode): (string | num
     return [
       f.question, f.path, f.topic, f.options?.join("; "), f.market ? specToString(f.market) : undefined, f.market?.outcome, f.status,
       f.options ? outcomeText(f) : f.result, f.created, f.resolves, f.resolvedOn,
-      f.options ? list(f.probs) : p4(f.forecast), p4(f.marketP), f.options ? list(f.probsInitial) : p4(f.forecastInitial), p4(f.marketPInitial), f.history.filter((h) => h.t > 0).length,
+      f.options ? list(f.probs) : p4(f.forecast), f.options ? list(f.marketProbs) : p4(f.marketP),
+      f.options ? list(f.probsInitial) : p4(f.forecastInitial), f.options ? list(f.marketProbsInitial) : p4(f.marketPInitial), f.history.filter((h) => h.t > 0).length,
       p4(s?.you), p4(s?.market), p4(s?.logYou), p4(s?.logMarket), f.excluded ? "yes" : "", f.blind ? "yes" : "",
     ];
   });
@@ -41,7 +43,7 @@ export function forecastTable(all: Forecast[], mode: ScoringMode): (string | num
 export function historyTable(all: Forecast[]): (string | number | undefined)[][] {
   const rows: (string | number | undefined)[][] = [];
   for (const f of [...all].sort((a, b) => a.path.localeCompare(b.path))) {
-    for (const h of f.history) if (h.t > 0) rows.push([f.question, f.path, stamp(h.t), h.ps ? list(h.ps) : p4(h.p), p4(h.m)]);
+    for (const h of f.history) if (h.t > 0) rows.push([f.question, f.path, stamp(h.t), h.ps ? list(h.ps) : p4(h.p), h.ps ? list(h.ms) : p4(h.m)]);
   }
   return [[...HISTORY_COLUMNS], ...rows];
 }

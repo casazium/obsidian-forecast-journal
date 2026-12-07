@@ -6,6 +6,7 @@
 /** Kalshi `GET /markets/{ticker}` (prices are dollar strings, e.g. "0.41"). */
 export interface KalshiMarket {
   ticker?: string;
+  event_ticker?: string;
   title?: string;
   yes_sub_title?: string;
   yes_bid_dollars?: string | number;
@@ -21,7 +22,7 @@ export interface KalshiMarketResponse {
 }
 /** Kalshi `GET /events/{event_ticker}?with_nested_markets=false`. */
 export interface KalshiEventResponse {
-  event?: { event_ticker?: string; title?: string };
+  event?: { event_ticker?: string; title?: string; sub_title?: string; mutually_exclusive?: boolean };
   markets?: KalshiMarket[];
 }
 
@@ -39,8 +40,16 @@ export interface GammaMarket {
   bestAsk?: string | number;
   lastTradePrice?: string | number;
   events?: { slug?: string }[];
+  /** In an event: the answer this market is for ("Spain"). */
+  groupItemTitle?: string;
+  archived?: boolean;
 }
 export interface GammaEvent {
+  slug?: string;
+  title?: string;
+  /** Only one market in the event can resolve YES. */
+  negRisk?: boolean;
+  endDate?: string;
   markets?: GammaMarket[];
 }
 
