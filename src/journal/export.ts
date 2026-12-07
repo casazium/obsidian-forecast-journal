@@ -2,7 +2,7 @@ import { App, TFile, normalizePath } from "obsidian";
 import { stamp } from "./history";
 import { specToString } from "./markets";
 import { Forecast, outcomeText, today } from "./schema";
-import { ScoringMode, scoreOne } from "./scoring";
+import { ScoringMode, ownPoints, scoreOne } from "./scoring";
 import { toCsv } from "./csv";
 
 /** Probabilities in the CSV are fractions (0.35), rounded to 4 places; scores to 4 places. */
@@ -13,7 +13,7 @@ const list = (ps: number[] | undefined) => ps?.map((p) => p4(p)).join("; ");
 export const FORECAST_COLUMNS = [
   "question", "file", "topic", "options", "market", "outcome", "status", "result", "created", "resolves", "resolved",
   "forecast", "market_p", "forecast_initial", "market_p_initial", "updates", "your_brier", "market_brier",
-  "your_log_score", "market_log_score", "excluded", "blind",
+  "your_log_score", "market_log_score", "excluded", "blind", "linked_at", "your_brier_vs_market", "your_log_score_vs_market",
 ] as const;
 
 export const HISTORY_COLUMNS = ["question", "file", "time", "you", "market"] as const;
@@ -24,6 +24,9 @@ export const HISTORY_COLUMNS = ["question", "file", "time", "you", "market"] as 
  * `market_p_initial` the market's, when it's linked to an event), and `result` is the winner.
  * Scores follow the scoring mode (time-weighted or latest), are blank until it
  * resolves YES/NO, and are given even for excluded forecasts (the `excluded` column says which).
+ * `updates` counts your forecasts (not the point written when it was linked to a market later).
+ * `your_brier_vs_market` / `your_log_score_vs_market` are yours over the same time as the market's
+ * scores: the same as `your_brier` / `your_log_score` unless it was linked later (`linked_at`).
  */
 export function forecastTable(all: Forecast[], mode: ScoringMode): (string | number | undefined)[][] {
   const rows = [...all].sort((a, b) => (a.created ?? "").localeCompare(b.created ?? "") || a.path.localeCompare(b.path)).map((f) => {
@@ -32,8 +35,9 @@ export function forecastTable(all: Forecast[], mode: ScoringMode): (string | num
       f.question, f.path, f.topic, f.options?.join("; "), f.market ? specToString(f.market) : undefined, f.market?.outcome, f.status,
       f.options ? outcomeText(f) : f.result, f.created, f.resolves, f.resolvedOn,
       f.options ? list(f.probs) : p4(f.forecast), f.options ? list(f.marketProbs) : p4(f.marketP),
-      f.options ? list(f.probsInitial) : p4(f.forecastInitial), f.options ? list(f.marketProbsInitial) : p4(f.marketPInitial), f.history.filter((h) => h.t > 0).length,
+      f.options ? list(f.probsInitial) : p4(f.forecastInitial), f.options ? list(f.marketProbsInitial) : p4(f.marketPInitial), ownPoints(f).filter((h) => h.t > 0).length,
       p4(s?.you), p4(s?.market), p4(s?.logYou), p4(s?.logMarket), f.excluded ? "yes" : "", f.blind ? "yes" : "",
+      f.linkedAt !== undefined ? stamp(f.linkedAt) : undefined, p4(s?.youVsMarket), p4(s?.logYouVsMarket),
     ];
   });
   return [[...FORECAST_COLUMNS], ...rows];

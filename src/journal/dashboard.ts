@@ -4,11 +4,13 @@ import { headline, MarketSpec } from "../types";
 import { AttentionItem, AttentionSettings, Observed, needsAttention } from "./attention";
 import { InlineHost } from "./inline";
 import { NewForecastModal, ResolveForecastModal, UpdateForecastModal } from "./modals";
+import { linkProblem } from "./link";
+import { LinkForecastModal } from "./link-modal";
 import { ResolverHost, checkAllResolutions } from "./resolver";
-import { CHANCE_LOG, CalibrationBin, SPARSE_BIN, ScoringMode, Summary, summarize } from "./scoring";
+import { CHANCE_LOG, CalibrationBin, SPARSE_BIN, ScoringMode, Summary, ownPoints, summarize } from "./scoring";
 import { Forecast, fmtPct, isDue, today, yourForecastText } from "./schema";
 import { listForecasts } from "./store";
-import { HistoryPoint } from "./history";
+import { stamp } from "./history";
 
 export interface DashboardHost extends ResolverHost, InlineHost {
   hub: MarketHub;
@@ -104,22 +106,6 @@ function stackOnPhones(table: HTMLTableElement) {
   table.querySelectorAll("tbody tr").forEach((tr) => {
     Array.from(tr.children).forEach((td, i) => td.setAttribute("data-label", heads[i] ?? ""));
   });
-}
-
-/**
- * Time-weighted mean of the market prices recorded with each forecast (undefined if any is missing).
- * Multiple choice: of the market's probability for the option that won.
- */
-function meanMarket(f: Forecast): number | undefined {
-  const h = [...f.history].sort((a, b) => a.t - b.t);
-  const w0 = f.winner;
-  const mOf = (x: HistoryPoint) => (f.options ? (w0 !== undefined ? x.ms?.[w0] : undefined) : x.m);
-  if (!h.every((x) => mOf(x) !== undefined)) return undefined;
-  const end = Math.max(f.resolvedAt ?? h[h.length - 1].t, h[h.length - 1].t);
-  const w = h.map((x, i) => Math.max(0, (i + 1 < h.length ? h[i + 1].t : end) - x.t));
-  const tot = w.reduce((a, b) => a + b, 0);
-  if (!tot) return mOf(h[h.length - 1]);
-  return w.reduce((a, wi, i) => a + (wi / tot) * mOf(h[i])!, 0);
 }
 
 /** The market's probability for the option at `k`, or a dash. */
@@ -449,6 +435,17 @@ export class ForecastDashboard extends MarkdownRenderChild {
         const file = this.fileFor(f);
         if (file) new UpdateForecastModal(this.host, file, f).open();
       };
+      if (!f.market) {
+        const link = act.createEl("button", { text: "Link", cls: "fj-small" });
+        link.title = "Link this forecast to a market, to be compared with it from now on";
+        link.onclick = () => {
+          const file = this.fileFor(f);
+          if (!file) return;
+          const problem = linkProblem(f, this.host.app.metadataCache.getFileCache(file)?.frontmatter ?? {});
+          if (problem) new Notice(problem);
+          else new LinkForecastModal(this.host, file, f).open();
+        };
+      }
     }
     stackOnPhones(table);
   }
@@ -470,17 +467,31 @@ export class ForecastDashboard extends MarkdownRenderChild {
         q.createSpan({ cls: "fj-chip fj-chip-muted", text: "late" })
           .setAttr("title", `First made less than ${days(this.host.lateDays())} before it resolved: not in your Brier or calibration, still counted against the market`);
       }
+      // Linked to its market after it was made: both of you over the time since the link, side by side.
+      const since = tw ? r.time.marketFrom : undefined;
+      const sinceText = since !== undefined ? `since the link on ${stamp(since).slice(0, 10)}` : "";
+      if (since !== undefined) {
+        q.createSpan({ cls: "fj-chip fj-chip-muted", text: `market since ${stamp(since).slice(0, 10)}` })
+          .setAttr("title", "Linked to its market after it was made: compared with the market only from then on");
+      }
+      if (r.linkedLate) {
+        q.createSpan({ cls: "fj-chip fj-chip-muted", text: "linked late" })
+          .setAttr("title", `Linked to its market less than ${days(this.host.lateDays())} before it resolved, when the answer was nearly known`);
+      }
       tr.createEl("td", { text: r.outcome });
-      const you = tr.createEl("td", { text: fmtPct(r.p), cls: "fj-num" });
+      const you = tr.createEl("td", { text: fmtPct(since !== undefined ? r.time.meanPVsMarket : r.p), cls: "fj-num" });
       if (r.f.options) you.title = "Multiple choice: your probability for the option that happened";
-      const mAvg = tw ? meanMarket(r.f) : r.f.options ? (r.f.winner !== undefined ? r.f.marketProbs?.[r.f.winner] : undefined) : r.f.marketP;
+      if (since !== undefined) you.title = `${you.title ? `${you.title}, ` : ""}${sinceText} (over the whole forecast: ${fmtPct(r.p)})`;
+      const mAvg = tw ? r.time.meanMarketP : r.f.options ? (r.f.winner !== undefined ? r.f.marketProbs?.[r.f.winner] : undefined) : r.f.marketP;
       tr.createEl("td", { text: fmtPct(mAvg), cls: "fj-num" });
-      const n = r.f.history.length;
+      const n = ownPoints(r.f).length;
       const hist = tr.createEl("td", { text: String(n), cls: "fj-num" });
       hist.title = r.f.history.map((h) => `${new Date(h.t).toLocaleString()}: you ${h.ps ? h.ps.map((p) => fmtPct(p)).join(" / ") : fmtPct(h.p)}${h.ms ? `, market ${h.ms.map((p) => fmtPct(p)).join(" / ")}` : h.m !== undefined ? `, market ${fmtPct(h.m)}` : ""}`).join("\n");
-      tr.createEl("td", { text: b3(r.you), cls: "fj-num" });
+      const yb = tr.createEl("td", { text: b3(since !== undefined ? r.youVsMarket : r.you), cls: "fj-num" });
+      if (since !== undefined) yb.title = `${sinceText[0].toUpperCase()}${sinceText.slice(1)}; over the whole forecast: ${b3(r.you)}`;
       tr.createEl("td", { text: b3(r.market), cls: "fj-num" });
-      const verdict = r.market === undefined ? "" : r.you < r.market ? "✓ you" : r.you > r.market ? "market" : "tie";
+      const mine = r.youVsMarket ?? r.you;
+      const verdict = r.market === undefined ? "" : mine < r.market ? "✓ you" : mine > r.market ? "market" : "tie";
       tr.createEl("td", { text: verdict, cls: "fj-muted" });
     }
     stackOnPhones(table);

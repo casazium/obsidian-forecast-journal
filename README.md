@@ -42,6 +42,8 @@ Requires Obsidian 1.8.7 or later. Desktop and mobile.
   a column in the CSV export too).
 - **Update this forecast**: new probability + what changed; re-reads the market so the pair stays simultaneous.
   Appends to the note's `## Log`. It also has a *Resolves on* field, so you can move the date when you update.
+- **Link this forecast to a market**: for a forecast you made without one (or the *Link* button in the
+  dashboard's open list). See [Linking a forecast later](#linking-a-forecast-later).
 - **Change this forecast's resolve date**: move or clear the date without a new forecast, e.g. when the
   question slips. Logged as "resolve date moved from … to …". You can also edit `resolves:` by hand.
 - **Resolve this forecast**: uses the market's result if it has settled; otherwise Yes / No / Void manually.
@@ -81,8 +83,9 @@ them"). In blind mode the checklist is alphabetical, nothing is ticked and price
   chart draws the market as a dashed line per option; the dashboard's open list shows the market for your
   most likely option.
 - Refused: events where more than one answer can win, events with fewer than two answers trading, and
-  Manifold. An existing forecast can't be linked to an event afterwards. To watch the whole event live,
-  put it in a ```` ```market ```` block.
+  Manifold. A multiple-choice forecast made without an event can be linked to one later (see
+  [Linking a forecast later](#linking-a-forecast-later)). To watch the whole event live, put it in a
+  ```` ```market ```` block.
 
 In the note, `options` lists the answers and `forecast` one probability per option in the same order;
 `result` is the winning option's name:
@@ -112,6 +115,43 @@ Scoring: Brier is `½ · Σ (p − outcome)²` over the options, which is the sa
 scores `½(1 − 1/n)`. The log score is `−ln(probability you gave the winner)`. In the calibration chart and
 the Brier breakdown each option counts as its own yes/no forecast (you said 30% for Bob; did Bob win?).
 The chart draws one line per option.
+
+### Linking a forecast later
+
+A forecast made without a market can be linked to one afterwards with **Link this forecast to a market**
+(or *Link* in the dashboard's open list). Your forecast doesn't change: the market's price is recorded next to
+it now, and from then on you're compared with the market, as if you'd made it with the market linked.
+
+- **Yes/no**: look up the market as in New forecast (pick the outcome on Polymarket). The window shows the
+  market's question next to yours, and you tick that your probability is for its YES (or the outcome picked).
+  Kalshi and Manifold only have YES to link, so a question that's the opposite of the market can't be linked
+  there. A gap of more than 40 points between you and the market gets a warning, since it often means the
+  opposite question.
+- **Multiple choice**: look up an event. Each option is matched to an answer by name (ignoring case, accents
+  and punctuation), and each has a dropdown to change it, or to make it **Other**: every answer not matched to
+  an option, and none of them winning. An option named Other (or Any other, Anything else…) is Other. If you
+  make another option Other, the window warns that it now stands for all of those, and offers to rename it.
+  With no Other option, a win by any answer without an option (or by one added to the event later, or none
+  of them winning) voids the forecast, and the window says so.
+- **Refused**: forecasts that are resolved, void or already linked; markets that have settled or closed
+  (their price no longer moves) or have no price; events that have settled, or where several answers can win;
+  notes with no dates (when you made the forecast is unknown); and notes with a `market` field that can't be
+  read, so it's never silently replaced.
+- **What's written**: `market` (with `outcome`, or `option_markets`), `market_p`, `linked_at` (the time of
+  the link), a history point with your unchanged forecast and the market's price at that moment, a ```` ```market ````
+  block and a "linked to …" line in the Log. Any `market_p_initial` or `blind` left in the note is removed.
+- **Scoring**: the time before the link isn't compared with the market. *You vs the market* (the edge, wins
+  and losses, topics, the Resolved list, the review on resolution and the CSV's `your_brier_vs_market`) uses
+  your score over the same time as the market's, from the link to resolution. Your own Brier still covers
+  the forecast's whole life. The Resolved list marks such forecasts "market since" the date, and the link
+  isn't counted as one of your forecasts (nor as an update for the *Not updated* reminder).
+- **Linked late**: a link made less than the late-forecast cutoff (a week by default) before the question
+  resolves gets a warning, and is marked "linked late" in the Resolved list, since by then the answer is
+  usually clear. Linking only the forecasts you expect to beat the market would flatter you, so it's worth
+  linking as a habit rather than a choice.
+
+Relinking, unlinking and changing the outcome or the options' answers aren't commands: edit the
+frontmatter by hand.
 
 ### Live prices (```` ```market ```` blocks)
 
@@ -244,6 +284,7 @@ origin: "[[Daily/2026-12-06]]"   # inline forecasts: the note it was written in
 exclude_from_stats: true       # optional: leave out of every score
 imported_from: Fatebook        # imported notes only, with import_id
 blind: true                    # made in blind mode, without seeing the market price
+linked_at: 2026-12-08 14:20    # linked to its market later: compared with it only from then on
 history:                       # every forecast you committed, with the market price at that moment
   - "2026-12-06 11:04 · me 33% · mkt 41.05%"
   - "2026-12-09 08:30 · me 30% · mkt 44%"
@@ -258,7 +299,8 @@ Brier score `(p − outcome)²` per resolved forecast (0 perfect, 0.25 = always 
 By default scoring is **time-weighted**: each entry in `history` counts for as long as it stood (until
 your next update, the last one until resolution), so swinging to the right answer the day before it resolves
 can't erase months of being wrong. The market is scored over exactly the same intervals using the prices
-recorded alongside yours, so "You vs the market" stays a fair head-to-head. Settings can switch to
+recorded alongside yours, so "You vs the market" stays a fair head-to-head. For a forecast linked to its
+market later (`linked_at`), both of you are scored from the link on for that comparison. Settings can switch to
 **latest forecast only**. Calibration uses your time-weighted average probability (or the latest, in that
 mode) in 10% buckets against how often they happened. Each bucket has an error bar: the 95% Wilson interval
 for its true hit rate, so with a handful of forecasts you can see how much is still noise (a bar that crosses
@@ -326,7 +368,8 @@ harder than Brier, and is shown against the market's when both were scored.
   `scoring.ts` (Brier, log score, skill, time-weighted, calibration, decomposition, topics, horizons, exclusions), `chart-model.ts` + `forecast-chart.ts`
   (per-forecast chart), `attention.ts` (reminder rules), `markets.ts`
   (lookup / snapshot / resolution), `events.ts` (market events behind multiple-choice forecasts: options,
-  market probabilities, resolution), `store.ts` (create / update / resolve / import notes), `csv.ts` +
+  market probabilities, resolution), `link.ts` + `link-modal.ts` (linking a forecast to a market later:
+  checks, matching options to answers, warnings), `store.ts` (create / update / link / resolve / import notes), `csv.ts` +
   `export.ts` (CSV export), `importers.ts` (Fatebook / PredictionBook parsers), `bases.ts` (the ready-made
   Bases file), `practice.ts` + `practice-modal.ts` (practice on resolved Manifold questions), `inline-parse.ts` +
   `inline.ts` (inline chips: Reading view post-processor and Live Preview CodeMirror widget), `modals.ts`,

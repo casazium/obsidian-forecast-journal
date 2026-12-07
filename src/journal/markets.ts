@@ -22,6 +22,8 @@ export interface MarketInfo {
   /** Polymarket: all outcome names, so the user can pick one. */
   outcomes?: string[];
   url?: string;
+  /** No longer trading: "settled" once the result is in, "closed" while it's awaited (the price is frozen). */
+  closed?: "settled" | "closed";
 }
 
 /**
@@ -92,9 +94,19 @@ async function kalshiLookup(base: string, ticker: string): Promise<KalshiMarket>
   const ms = (Array.isArray(ev?.markets) ? ev.markets : []).filter((m) => typeof m?.ticker === "string" && m.ticker);
   if (ms.length === 1) return ms[0];
   if (!ms.length) throw new Error(`Kalshi event "${ticker}" has no markets`);
-  const open = ms.filter((m) => !m.status || ["active", "open", "initialized"].includes(m.status));
+  const open = ms.filter((m) => !m.status || KALSHI_OPEN.includes(m.status));
   const sample = (open.length ? open : ms).slice(0, 4).map((m) => `kalshi:${m.ticker}${m.yes_sub_title ? ` (${m.yes_sub_title})` : ""}`).join(", ");
   throw new Error(`That's a Kalshi event with ${ms.length} markets. Choose Multiple choice to forecast the whole event, or use one market's ticker, e.g. ${sample}`);
+}
+
+/** Kalshi statuses of a market still trading (anything else has closed or settled). */
+const KALSHI_OPEN = ["active", "open", "initialized"];
+
+function kalshiClosed(m: KalshiMarket): MarketInfo["closed"] {
+  if (["yes", "no", "void", "voided"].includes((m.result ?? "").toLowerCase())) return "settled";
+  const st = (m.status ?? "").toLowerCase();
+  if (!st || KALSHI_OPEN.includes(st)) return undefined;
+  return ["settled", "finalized", "determined"].includes(st) ? "settled" : "closed";
 }
 
 const kalshiP = (m: KalshiMarket) => priceOf(num(m.yes_bid_dollars), num(m.yes_ask_dollars), num(m.last_price_dollars));
@@ -272,6 +284,7 @@ export async function lookup(spec: MarketSpec, kalshiBase: string): Promise<Mark
       p: manifoldP(m),
       endDate: m.closeTime ? new Date(m.closeTime).toISOString().slice(0, 10) : undefined,
       url: m.url,
+      ...(m.isResolved ? { closed: "settled" as const } : typeof m.closeTime === "number" && m.closeTime <= Date.now() ? { closed: "closed" as const } : {}),
     };
   }
   if (spec.provider === "kalshi") {
@@ -283,6 +296,7 @@ export async function lookup(spec: MarketSpec, kalshiBase: string): Promise<Mark
       title,
       p: kalshiP(m),
       endDate: day(m.expected_expiration_time ?? m.close_time),
+      ...(kalshiClosed(m) ? { closed: kalshiClosed(m) } : {}),
     };
   }
   const m = await gammaMarket(spec.id);
@@ -303,6 +317,7 @@ export async function lookup(spec: MarketSpec, kalshiBase: string): Promise<Mark
     endDate: day(m.endDate ?? m.endDateIso),
     outcomes,
     url: eventSlug ? `https://polymarket.com/event/${eventSlug}` : undefined,
+    ...(m.closed ? { closed: gammaState(m) === "open" ? "closed" as const : "settled" as const } : {}),
   };
 }
 

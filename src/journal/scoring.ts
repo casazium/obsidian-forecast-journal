@@ -61,19 +61,56 @@ function pointScores(f: Forecast, pt: HistoryPoint, yes: boolean) {
 export interface CalPair { p: number; yes: boolean }
 
 export interface TimeWeighted {
-  /** Time-weighted mean Brier for you. */
+  /** Time-weighted mean Brier for you, over the forecast's whole life. */
   you: number;
-  /** Same intervals for the market price you recorded alongside; undefined if any point lacks one. */
+  /**
+   * The market's, over the time it was linked (all of it, unless it was linked later); undefined if any
+   * point in that time lacks a market price.
+   */
   market?: number;
-  /** Time-weighted mean log loss for you, and for the market on the same intervals. */
+  /** Time-weighted mean log loss for you (whole life), and for the market (as `market`). */
   logYou: number;
   logMarket?: number;
+  /** Yours over the same time as the market's, for the head-to-head; set when `market` is. */
+  youVsMarket?: number;
+  logYouVsMarket?: number;
+  /** Your mean probability over that same time (of YES, or of the option that won), and the market's. */
+  meanPVsMarket?: number;
+  meanMarketP?: number;
+  /** ms: when the market's time starts, if it was linked after the forecast was made. */
+  marketFrom?: number;
   /** Time-weighted mean of your probability (used for calibration in "time" mode); multiple choice: of the winner's. */
   meanP: number;
   /** Multiple choice: time-weighted mean of each option's probability. */
   meanPs?: number[];
-  /** How many forecast points contributed. */
+  /** How many forecasts you made (the point written when it was linked later isn't one). */
   points: number;
+}
+
+/** The point has a market price (for multiple choice, one per option). */
+const hasMarket = (f: Forecast, pt: HistoryPoint) => (f.options ? !!pt.ps && pt.ms?.length === pt.ps.length : pt.m !== undefined);
+
+/**
+ * Index (into history sorted by time) of the first point the market is compared from: 0, unless the
+ * forecast was linked later (`linkedAt`), when it's the point written at the link. Points at the link's
+ * minute without a market price (an update made the same minute, just before) are skipped. Past the end
+ * when no point is that late, so the market isn't compared at all.
+ */
+export function marketStart(f: Forecast, h: HistoryPoint[]): number {
+  if (f.linkedAt === undefined) return 0;
+  let s = h.findIndex((pt) => pt.t >= f.linkedAt!);
+  if (s < 0) return h.length;
+  while (s < h.length - 1 && h[s].t === f.linkedAt && !hasMarket(f, h[s])) s++;
+  return s;
+}
+
+/** The point written when the forecast was linked later: not a forecast you made. */
+export const isLinkPoint = (f: Forecast, h: HistoryPoint[], i: number) => i > 0 && f.linkedAt !== undefined && h[i].t === f.linkedAt && i === marketStart(f, h);
+
+/** Your forecasts, oldest first, without the point written when it was linked later. */
+export function ownPoints(f: Forecast): HistoryPoint[] {
+  const h = [...f.history].sort((a, b) => a.t - b.t);
+  return h.filter((_, i) => !isLinkPoint(f, h, i));
 }
 
 /**
@@ -91,16 +128,28 @@ export function timeWeighted(f: Forecast, yes = false): TimeWeighted {
   const w = total > 0 ? weights.map((x) => x / total) : h.map((_, i) => (i === h.length - 1 ? 1 : 0));
   const sum = (fn: (i: number) => number) => w.reduce((acc, wi, i) => acc + wi * fn(i), 0);
   const sc = h.map((pt) => pointScores(f, pt, yes));
-  const allMarket = sc.every((x) => x.market !== undefined);
   const multi = f.options && f.winner !== undefined && h.every((pt) => pt.ps);
+  const pOf = (i: number) => (multi ? h[i].ps![f.winner!] : h[i].p);
+  // The market's time: from `marketStart`, weighted the same way, and you over exactly that time too.
+  const s = marketStart(f, h);
+  const marketOk = s < h.length && sc.slice(s).every((x) => x.market !== undefined);
+  const ws = weights.map((x, i) => (i < s ? 0 : x));
+  const wsTotal = ws.reduce((a, b) => a + b, 0);
+  const wm = wsTotal > 0 ? ws.map((x) => x / wsTotal) : h.map((_, i) => (i === h.length - 1 ? 1 : 0));
+  const sumM = (fn: (i: number) => number) => wm.reduce((acc, wi, i) => acc + (wi ? wi * fn(i) : 0), 0);
   return {
     you: sum((i) => sc[i].you),
-    market: allMarket ? sum((i) => sc[i].market!) : undefined,
+    market: marketOk ? sumM((i) => sc[i].market!) : undefined,
     logYou: sum((i) => sc[i].log),
-    logMarket: allMarket ? sum((i) => sc[i].marketLog!) : undefined,
-    meanP: multi ? sum((i) => h[i].ps![f.winner!]) : sum((i) => h[i].p),
+    logMarket: marketOk ? sumM((i) => sc[i].marketLog!) : undefined,
+    ...(marketOk ? {
+      youVsMarket: sumM((i) => sc[i].you), logYouVsMarket: sumM((i) => sc[i].log), meanPVsMarket: sumM(pOf),
+      meanMarketP: sumM((i) => (multi ? h[i].ms![f.winner!] : h[i].m!)),
+    } : {}),
+    ...(marketOk && s > 0 ? { marketFrom: h[s].t } : {}),
+    meanP: sum(pOf),
     ...(multi ? { meanPs: f.options!.map((_, k) => sum((i) => h[i].ps![k])) } : {}),
-    points: h.length,
+    points: h.length - (h.some((_, i) => isLinkPoint(f, h, i)) ? 1 : 0),
   };
 }
 
@@ -118,12 +167,20 @@ export interface ScoredForecast {
   /** Log loss under the active mode. */
   logYou: number;
   logMarket?: number;
+  /**
+   * Yours over the same time as `market` (set when it is): what's compared with the market. The same as
+   * `you` unless the forecast was linked to its market after it was made.
+   */
+  youVsMarket?: number;
+  logYouVsMarket?: number;
   /** Your probability under the active mode: of YES, or of the option that won. */
   p: number;
   latest: { you: number; market?: number; logYou: number; logMarket?: number };
   time: TimeWeighted;
   /** First made too close to resolution to count in your absolute scores (see `isLate`). Set by `summarize`. */
   late: boolean;
+  /** Linked to its market too close to resolution (see `linkedLate`). Set by `summarize`. */
+  linkedLate: boolean;
 }
 
 export interface CalibrationBin {
@@ -255,9 +312,13 @@ export function horizonParts(f: Forecast, yes: boolean, mode: ScoringMode): Hori
   const lastT = h[h.length - 1].t;
   const end = Math.max(f.resolvedAt ?? lastT, lastT);
   const last = h[h.length - 1];
+  const s = marketStart(f, h);
   const latestOnly = (): HorizonPart[] => {
     const sc = pointScores(f, last, yes);
-    return [{ bucket: horizonBucket(end - lastT), you: sc.you, ...(sc.market !== undefined ? { market: sc.market } : {}) }];
+    // In the bucket for when you made your last forecast (not when it was linked to the market).
+    const made = h.filter((_, i) => !isLinkPoint(f, h, i));
+    const t = made[made.length - 1].t;
+    return [{ bucket: horizonBucket(end - t), you: sc.you, ...(sc.market !== undefined && s < h.length ? { market: sc.market } : {}) }];
   };
   if (mode === "latest" || end - h[0].t <= 0) return latestOnly();
 
@@ -272,7 +333,7 @@ export function horizonParts(f: Forecast, yes: boolean, mode: ScoringMode): Hori
       const x = acc[k];
       x.w += w;
       x.you += w * sc.you;
-      if (sc.market === undefined) x.marketOk = false;
+      if (sc.market === undefined || i < s) x.marketOk = false;
       else x.market += w * sc.market;
     });
   });
@@ -357,10 +418,19 @@ export function scoreOne(f: Forecast, mode: ScoringMode): ScoredForecast | null 
     logYou: logLoss(f.forecast, yes), logMarket: m !== undefined ? logLoss(m, yes) : undefined,
   };
   const time = timeWeighted(f, yes);
-  const active = mode === "time"
-    ? { you: time.you, market: time.market, logYou: time.logYou, logMarket: time.logMarket, p: time.meanP }
-    : { ...latest, p: f.forecast };
-  return { f, yes, outcome: yes ? "Yes" : "No", pairs: [{ p: active.p, yes }], latest, time, ...active, late: false };
+  const active = activeScores(mode, time, latest, f.forecast);
+  return { f, yes, outcome: yes ? "Yes" : "No", pairs: [{ p: active.p, yes }], latest, time, ...active, late: false, linkedLate: false };
+}
+
+/** Scores under the active mode, with yours over the market's time when the market has a score. */
+function activeScores(mode: ScoringMode, time: TimeWeighted, latest: ScoredForecast["latest"], p: number) {
+  if (mode === "time") {
+    return {
+      you: time.you, market: time.market, logYou: time.logYou, logMarket: time.logMarket, p: time.meanP,
+      ...(time.market !== undefined ? { youVsMarket: time.youVsMarket, logYouVsMarket: time.logYouVsMarket } : {}),
+    };
+  }
+  return { ...latest, p, ...(latest.market !== undefined ? { youVsMarket: latest.you, logYouVsMarket: latest.logYou } : {}) };
 }
 
 function scoreMulti(f: Forecast, mode: ScoringMode): ScoredForecast | null {
@@ -373,12 +443,10 @@ function scoreMulti(f: Forecast, mode: ScoringMode): ScoredForecast | null {
   };
   const time = timeWeighted(f);
   const ps = mode === "time" && time.meanPs ? time.meanPs : probs;
-  const active = mode === "time"
-    ? { you: time.you, market: time.market, logYou: time.logYou, logMarket: time.logMarket, p: time.meanP }
-    : { ...latest, p: probs[w] };
+  const active = activeScores(mode, time, latest, probs[w]);
   return {
     f, yes: false, outcome: f.options![w], pairs: ps.map((p, i) => ({ p, yes: i === w })),
-    latest, time, ...active, late: false,
+    latest, time, ...active, late: false, linkedLate: false,
   };
 }
 
@@ -392,15 +460,20 @@ export function isLate(f: Forecast, lateDays: number): boolean {
   return f.resolvedAt - first < lateDays * DAY;
 }
 
+/** Linked to its market less than `lateDays` days before it resolved (0 or less turns the check off). */
+export function linkedLate(f: Forecast, lateDays: number): boolean {
+  return lateDays > 0 && f.linkedAt !== undefined && f.resolvedAt !== undefined && f.resolvedAt - f.linkedAt < lateDays * DAY;
+}
+
 export function summarize(everything: Forecast[], mode: ScoringMode = "time", binCount = 10, lateDays = 0): Summary {
   const all = everything.filter((f) => !f.excluded);
   const scored = all.map((f) => scoreOne(f, mode)).filter((s): s is ScoredForecast => !!s);
-  for (const s of scored) s.late = isLate(s.f, lateDays);
+  for (const s of scored) { s.late = isLate(s.f, lateDays); s.linkedLate = linkedLate(s.f, lateDays); }
   // Absolute scores leave late forecasts out; head-to-head with the market keeps them.
   const onTime = scored.filter((s) => !s.late);
   const late = scored.filter((s) => s.late);
   const h2h = scored.filter((s) => s.market !== undefined);
-  const youH2H = mean(h2h.map((s) => s.you));
+  const youH2H = mean(h2h.map((s) => s.youVsMarket!));
   const marketH2H = mean(h2h.map((s) => s.market!));
   const EPS = 1e-9;
 
@@ -414,7 +487,7 @@ export function summarize(everything: Forecast[], mode: ScoringMode = "time", bi
   }
   const topics: TopicRow[] = [...byTopic.entries()].map(([topic, ss]) => {
     const h = ss.filter((s) => s.market !== undefined);
-    return { topic, n: ss.length, you: mean(ss.map((s) => s.you))!, vsMarketN: h.length, youVsMarket: mean(h.map((s) => s.you)), market: mean(h.map((s) => s.market!)) };
+    return { topic, n: ss.length, you: mean(ss.map((s) => s.you))!, vsMarketN: h.length, youVsMarket: mean(h.map((s) => s.youVsMarket!)), market: mean(h.map((s) => s.market!)) };
   }).sort((a, b) => b.n - a.n || a.topic.localeCompare(b.topic));
 
   const youAll = mean(onTime.map((s) => s.you));
@@ -436,11 +509,11 @@ export function summarize(everything: Forecast[], mode: ScoringMode = "time", bi
     skillVsMarket: skill(youH2H, marketH2H),
     skillVsChance: skill(youAll, CHANCE_BRIER),
     logAll: mean(onTime.map((s) => s.logYou)),
-    logH2H: mean(h2h.map((s) => s.logYou)),
+    logH2H: mean(h2h.map((s) => s.logYouVsMarket!)),
     marketLogH2H: mean(h2h.map((s) => s.logMarket!)),
     breakdown: breakdown(pairs, bins),
-    wins: h2h.filter((s) => s.you < s.market! - EPS).length,
-    losses: h2h.filter((s) => s.you > s.market! + EPS).length,
+    wins: h2h.filter((s) => s.youVsMarket! < s.market! - EPS).length,
+    losses: h2h.filter((s) => s.youVsMarket! > s.market! + EPS).length,
     bins,
     topics,
     horizons: horizonRows(scored, mode),

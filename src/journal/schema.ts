@@ -19,6 +19,8 @@ import { HistoryPoint, parseHistory, parseStamp, synthesizeHistory } from "./his
  *   resolution_source: kalshi | polymarket | manual
  *   exclude_from_stats: true            # optional: keep out of every score on the dashboard
  *   blind: true                         # made in blind mode, without seeing the market price
+ *   linked_at: 2027-01-05 09:30         # linked to its market after it was made: compared with the
+ *                                       # market only from then on
  *
  * Multiple choice: `options` lists the answers, `forecast` / `forecast_initial` hold one probability per
  * option in the same order (summing to 100%), and `result` names the option that won.
@@ -65,6 +67,11 @@ export interface Forecast {
   excluded: boolean;
   /** `blind: true`: your first forecast was made without seeing the market price (blind mode). */
   blind?: boolean;
+  /**
+   * ms; from `linked_at`, set when the forecast was linked to its market after it was made. You're
+   * compared with the market only from the history point made then. Only read when there's a market.
+   */
+  linkedAt?: number;
   /**
    * Multiple choice only: the options, your latest and first probability for each (same order, summing
    * to 1), and the index of the option that won once resolved. `forecast` / `forecastInitial` then hold
@@ -274,9 +281,17 @@ export function fromFrontmatter(path: string, basename: string, fm: Record<strin
     origin: str(fm.origin),
     excluded: truthy(fm.exclude_from_stats),
     ...(truthy(fm.blind) ? { blind: true } : {}),
+    ...linkedAtOf(fm, !!parseMarketField(fm.market, fm.outcome)),
     history,
     hasStoredHistory: stored.length > 0,
   };
+}
+
+/** `linked_at` as `{ linkedAt }` when the note has a market and the stamp can be read; otherwise nothing. */
+function linkedAtOf(fm: Record<string, unknown>, linked: boolean): { linkedAt?: number } {
+  if (!linked) return {};
+  const t = parseStamp(str(fm.linked_at) ?? "");
+  return t !== undefined ? { linkedAt: t } : {};
 }
 
 function multiFromFrontmatter(path: string, basename: string, fm: Record<string, unknown>): Forecast | null {
@@ -326,6 +341,7 @@ function multiFromFrontmatter(path: string, basename: string, fm: Record<string,
     origin: str(fm.origin),
     excluded: truthy(fm.exclude_from_stats),
     ...(linked && truthy(fm.blind) ? { blind: true } : {}),
+    ...linkedAtOf(fm, linked),
     history,
     hasStoredHistory: stored.length > 0,
     options,

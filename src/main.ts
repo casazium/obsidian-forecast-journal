@@ -7,6 +7,8 @@ import { ForecastChartBlock } from "./journal/forecast-chart";
 import { inlineEditorExtension, inlinePostProcessor, saveAllDrafts } from "./journal/inline";
 import { ImportModal, NewForecastModal, ResolveDateModal, ResolveForecastModal, UpdateForecastModal } from "./journal/modals";
 import { exportCsv } from "./journal/export";
+import { linkProblem } from "./journal/link";
+import { LinkForecastModal } from "./journal/link-modal";
 import { BASES_MIN_VERSION, ensureBase } from "./journal/bases";
 import { PracticeChange, PracticeRecord, applyPractice } from "./journal/practice";
 import { PracticeModal } from "./journal/practice-modal";
@@ -159,6 +161,14 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
     this.addCommand({
       id: "update-forecast", name: "Update this forecast",
       checkCallback: (checking) => this.withActiveForecast(checking, (file, f) => new UpdateForecastModal(this, file, f).open()),
+    });
+    this.addCommand({
+      id: "link-forecast", name: "Link this forecast to a market",
+      checkCallback: (checking) => this.withActiveForecast(checking, (file, f) => {
+        const problem = linkProblem(f, this.app.metadataCache.getFileCache(file)?.frontmatter ?? {});
+        if (problem) new Notice(problem);
+        else new LinkForecastModal(this, file, f, () => this.notifyChanged()).open();
+      }),
     });
     this.addCommand({
       id: "resolve-forecast", name: "Resolve this forecast",

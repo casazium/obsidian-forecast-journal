@@ -145,7 +145,7 @@ function drawMultiChart(el: HTMLElement, m: ChartModel, g: ChartFrame) {
   });
 
   attachHover(svg, wrap, g, m, x, m.points, (tip, i) => {
-    tip.createDiv({ cls: "fj-fc-tip-head", text: `${stamp(m.points[i].t)} · ${i === 0 ? "First forecast" : "Update"}` });
+    tip.createDiv({ cls: "fj-fc-tip-head", text: `${stamp(m.points[i].t)} · ${i === 0 ? "First forecast" : i === m.linkPoint ? "Linked to the market" : "Update"}` });
     opts.forEach((o, k) => {
       const r = tip.createDiv({ cls: "fj-fc-tip-row" });
       r.createSpan({ cls: `fj-fc-swatch is-opt-${k}` });
@@ -226,7 +226,7 @@ export function drawForecastChart(el: HTMLElement, m: ChartModel, compact = acti
 
   // Hover / keyboard: a crosshair that snaps to the nearest update, and one tooltip for both series.
   const stops: { t: number; you?: number; market?: number; note: string }[] = m.points.map((p, i) => ({
-    t: p.t, you: p.you, market: p.market, note: i === 0 ? "First forecast" : "Update",
+    t: p.t, you: p.you, market: p.market, note: i === 0 ? "First forecast" : i === m.linkPoint ? "Linked to the market" : "Update",
   }));
   if (m.observed) stops.push({ t: m.observed.t, market: m.observed.p, note: "Market at the last background check" });
   attachHover(svg, wrap, g, m, x, stops, (tooltip, i) => {

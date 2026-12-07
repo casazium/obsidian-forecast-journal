@@ -235,3 +235,8 @@ ul.fj-attn.fj-attn > li, ul.fj-attn-reasons.fj-attn-reasons > li { margin-inline
 .is-phone .fj-attn-actions button, .is-phone .fj-stack button { min-height: 36px; padding: 0 var(--size-4-3); }
 .is-phone .fj-inline button.fj-inline-btn { min-height: 30px; padding: 0 var(--size-4-3); }
 .is-phone .fj-modal .fj-textarea .setting-item-control, .is-phone .fj-modal .fj-textarea .setting-item-control textarea { width: 100%; }
+
+/* Link a forecast to a market */
+.fj-link-compare { font-size: var(--font-ui-small); margin: 0 0 var(--size-4-2); padding: var(--size-4-2); border-radius: var(--radius-s); background: var(--background-secondary); }
+.fj-link-compare > div + div { margin-top: var(--size-4-1); color: var(--text-muted); }
+.fj-link-warning { color: var(--text-warning); font-size: var(--font-ui-small); margin: var(--size-4-1) 0; }

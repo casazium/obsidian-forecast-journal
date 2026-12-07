@@ -1,5 +1,6 @@
 import { Observed } from "./attention";
 import { Forecast } from "./schema";
+import { isLinkPoint } from "./scoring";
 
 /**
  * Everything the per-forecast chart draws, computed without the DOM so it can be tested.
@@ -48,6 +49,8 @@ export interface ChartModel {
   options?: { name: string; steps: Step[]; market: Step[] }[];
   /** Latest market price seen by a background check after the last forecast (open forecasts only). */
   observed?: { t: number; p: number };
+  /** Index into `points` of the point written when it was linked to its market later (not a forecast). */
+  linkPoint?: number;
   ticks: Tick[];
 }
 
@@ -86,6 +89,7 @@ export function buildChartModel(f: Forecast, now: number, observed?: Observed): 
     }))
     : undefined;
 
+  const link = h.findIndex((_, i) => isLinkPoint(f, h, i));
   const t0 = h[0].t;
   // A forecast made moments ago still gets a readable span.
   const t1 = Math.max(end.t, t0 + HOUR);
@@ -94,6 +98,7 @@ export function buildChartModel(f: Forecast, now: number, observed?: Observed): 
     points: h.map((x) => ({ t: x.t, you: x.p, ...(x.m !== undefined ? { market: x.m } : {}), ...(multi ? { ps: x.ps, ...(x.ms ? { ms: x.ms } : {}) } : {}) })),
     ...(multi ? { options: multi } : {}),
     ...(obs ? { observed: obs } : {}),
+    ...(link >= 0 ? { linkPoint: link } : {}),
     ticks: timeTicks(t0, t1),
   };
 }

@@ -1,5 +1,6 @@
 import { Forecast, fmtPct } from "./schema";
 import { biggestMove } from "./events";
+import { ownPoints } from "./scoring";
 
 /** Latest market price seen by a background check, per forecast path. */
 export interface Observed {
@@ -84,8 +85,11 @@ export function needsAttention(
           });
         }
       }
-      if (last && last.t > 0) {
-        const age = Math.floor((now.getTime() - last.t) / DAY);
+      // When you last forecast: linking it to a market later isn't an update.
+      const own = ownPoints(f);
+      const mine = own[own.length - 1];
+      if (mine && mine.t > 0) {
+        const age = Math.floor((now.getTime() - mine.t) / DAY);
         if (age >= s.staleDays) reasons.push({ kind: "stale", text: `Not updated in ${plural(age, "day")}` });
       }
     }

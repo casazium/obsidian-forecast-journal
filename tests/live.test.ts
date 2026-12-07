@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { checkMarket, checkResolution, lookup, lookupEvent } from "../src/journal/markets";
 import { eventProblem, eventResolution } from "../src/journal/events";
+import { eventLinkProblem, mappingChoices, mappingProblem, marketProblem, suggestMapping } from "../src/journal/link";
 import { detectKind } from "../src/detect";
 import { gammaEventQuote, kalshiEventQuote, shownAnswers } from "../src/event-quote";
 import { fetchDescription, fetchQuestion, marketBefore } from "../src/journal/practice";
@@ -152,6 +153,51 @@ describe("live market APIs", { timeout: 120_000 }, () => {
     catch (e) { console.log("  ", (e as Error).message.slice(0, 120)); eq("multi-market event refused", /That's a Kalshi event with \d+ markets.*kalshi:KXWC-30-/.test((e as Error).message), true); }
     try { await lookup({ provider: "kalshi", id: "KXNOPE-NOPE" }, KB); eq("unknown ticker refused", false, true); }
     catch (e) { eq("unknown ticker refused", (e as Error).message, 'Kalshi market or event "KXNOPE-NOPE" not found'); }
+  });
+
+  it("linking a forecast later: whether a market still trades, and matching options to answers", async () => {
+    console.log("— live: linking");
+    const kOpen = await lookup({ provider: "kalshi", id: "KXWC-30-ESP" }, KB);
+    eq("open Kalshi market trades", [kOpen.closed, marketProblem(kOpen)], [undefined, undefined]);
+    const ks = await (await fetch(`${KB}/markets?status=settled&limit=50`)).json();
+    const kDone = await lookup({ provider: "kalshi", id: ks.markets[0].ticker }, KB);
+    console.log("   settled kalshi", ks.markets[0].ticker, "status", ks.markets[0].status, "->", kDone.closed);
+    eq("settled Kalshi market refused", kDone.closed, "settled");
+    const pOpen = await lookup({ provider: "polymarket", id: "will-marine-le-pen-win-the-2027-french-presidential-election" }, KB);
+    eq("open Polymarket market trades", pOpen.closed, undefined);
+    const pDone = await lookup({ provider: "polymarket", id: "will-kamala-harris-win-the-2024-democratic-presidential-nomination" }, KB);
+    eq("settled Polymarket market refused", pDone.closed, "settled");
+    const MF = "https://api.manifold.markets/v0";
+    const search = (filter: string) => fetch(`${MF}/search-markets?term=&filter=${filter}&contractType=BINARY&sort=most-popular&limit=20`).then((r) => r.json());
+    const mOpen = await lookup({ provider: "manifold", id: (await search("open"))[0].slug }, KB);
+    eq("open Manifold question trades", mOpen.closed, undefined);
+    const mDone = await lookup({ provider: "manifold", id: (await search("resolved"))[0].slug }, KB);
+    eq("resolved Manifold question refused", mDone.closed, "settled");
+    // Options named after a real event's answers match them; Other takes the rest.
+    const kev = (await fetch(`${KB}/events?status=open&limit=200&with_nested_markets=true`).then((r) => r.json())).events
+      .find((e: any) => e.mutually_exclusive && (e.markets?.length ?? 0) >= 3);
+    if (kev) {
+      const e = await lookupEvent({ provider: "kalshi", id: kev.event_ticker }, KB);
+      const top = mappingChoices(e).filter((a) => a.state === "open").slice(0, 2);
+      const options = [...top.map((a) => a.name.toUpperCase()), "Other"];
+      const mapping = suggestMapping(options, e);
+      console.log("  ", kev.event_ticker, options, "->", mapping);
+      eq("Kalshi options matched by name", mapping, [...top.map((a) => a.id), ""]);
+      eq("Kalshi mapping accepted", mappingProblem(options, mapping, e), undefined);
+      const problem = eventLinkProblem(e, mapping as string[]);
+      eq("Kalshi event linkable (or only unpriced)", problem === undefined || /no price/.test(problem), true);
+    } else console.log("   (no open exclusive Kalshi event; skipped)");
+    const pev = (await fetch("https://gamma-api.polymarket.com/events?closed=false&active=true&limit=50&order=volume24hr&ascending=false").then((r) => r.json()) as any[])
+      .find((x) => x.negRisk && (x.markets?.length ?? 0) >= 3);
+    if (pev) {
+      const e = await lookupEvent({ provider: "polymarket", id: pev.slug }, KB);
+      const top = mappingChoices(e).filter((a) => a.state === "open" && a.p !== undefined).slice(0, 2);
+      const options = [...top.map((a) => a.name), "Any other"];
+      const mapping = suggestMapping(options, e);
+      console.log("  ", pev.slug, options, "->", mapping);
+      eq("Polymarket options matched by name", mapping, [...top.map((a) => a.id), ""]);
+      eq("Polymarket event linkable", eventLinkProblem(e, mapping as string[]), undefined);
+    } else console.log("   (no open Polymarket event; skipped)");
   });
 
   it("practice mode: a resolved Manifold question and its benchmark", async () => {

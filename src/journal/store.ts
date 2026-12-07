@@ -1,9 +1,10 @@
 import { App, TFile, normalizePath, stringifyYaml } from "obsidian";
 import { MarketSpec } from "../types";
-import { brier, mcBrier, timeWeighted } from "./scoring";
+import { TimeWeighted, brier, mcBrier, timeWeighted } from "./scoring";
 import { HistoryPoint, formatPoint, parseHistory, stamp, synthesizeHistory } from "./history";
 import { ImportSource, ImportedForecast } from "./importers";
 import { Forecast, MAX_OPTIONS, fmtPct, fromFrontmatter, nowStamp, parseOptionMarkets, today } from "./schema";
+import { linkProblem } from "./link";
 import { roundToOne } from "./events";
 import { specToString } from "./markets";
 import { isIsoDate } from "./inline-parse";
@@ -81,9 +82,9 @@ export interface NewForecast {
   blind?: boolean;
 }
 
-const point = (p: number, m?: number): string =>
-  formatPoint({ t: Date.now(), p: round(p), ...(m !== undefined ? { m: round(m) } : {}) });
-const multiPoint = (ps: number[], ms?: number[]): string => formatPoint({ t: Date.now(), p: Math.max(...ps), ps, ...(ms ? { ms } : {}) });
+const point = (p: number, m?: number, t = Date.now()): string =>
+  formatPoint({ t, p: round(p), ...(m !== undefined ? { m: round(m) } : {}) });
+const multiPoint = (ps: number[], ms?: number[], t = Date.now()): string => formatPoint({ t, p: Math.max(...ps), ps, ...(ms ? { ms } : {}) });
 
 /** Market probabilities for a multiple-choice forecast, one per option, summing to 1 (rounded), or undefined. */
 function checkMarketProbs(n: number, ms: number[] | undefined): number[] | undefined {
@@ -131,9 +132,7 @@ export async function createForecast(app: App, folder: string, d: NewForecast): 
     status: "open",
     history: [point(d.forecast, d.marketP)],
   };
-  const embed = d.market
-    ? ["```market", specToString(d.market), ...(d.market.outcome ? [`outcome: ${d.market.outcome}`] : []), "```", ""]
-    : [];
+  const embed = d.market ? marketBlock(d.market) : [];
   // The chart fills in as you update; it charts the note it's in.
   const chart = ["```forecast-chart", "```", ""];
   const body = [
@@ -194,6 +193,11 @@ async function createMulti(app: App, folder: string, d: NewForecast): Promise<TF
   ].join("\n");
   const path = await uniquePath(app, folder, sanitizeName(d.question));
   return app.vault.create(path, `---\n${stringifyYaml(fm)}---\n\n${body}`);
+}
+
+/** A ```market``` block for the note: the market's live price (or an event's answers). */
+function marketBlock(m: MarketSpec): string[] {
+  return ["```market", specToString(m), ...(m.outcome ? [`outcome: ${m.outcome}`] : []), "```", ""];
 }
 
 /** Keep a note's own line endings (CRLF on some Windows setups) when we write to it. */
@@ -261,10 +265,18 @@ export async function resolveForecast(app: App, file: TFile, result: "yes" | "no
     `- Resolved **${label}** on ${today()}. Your last forecast was ${fmtPct(f.forecast, 1)}${f.marketP !== undefined ? `, the market ${fmtPct(f.marketP, 1)} at that time` : ""}.`,
     `- Brier, last forecast: you ${you.toFixed(3)}${mkt !== undefined ? ` · market ${mkt.toFixed(3)}` : ""} (lower is better).${verdict(you, mkt)}`,
   ];
-  if (tw.points > 1) {
-    lines.push(`- Brier, averaged over time (${tw.points} forecasts, each counted for as long as it stood): you ${tw.you.toFixed(3)}${tw.market !== undefined ? ` · market ${tw.market.toFixed(3)}` : ""}.${verdict(tw.you, tw.market)}`);
+  if (tw.points > 1 || tw.marketFrom !== undefined) {
+    lines.push(`- Brier, averaged over time (${plural(tw.points, "forecast")}, each counted for as long as it stood): you ${tw.you.toFixed(3)}${tw.market !== undefined && tw.marketFrom === undefined ? ` · market ${tw.market.toFixed(3)}` : ""}.${tw.marketFrom === undefined ? verdict(tw.you, tw.market) : ""}`);
   }
+  if (tw.market !== undefined && tw.marketFrom !== undefined) lines.push(sinceLink(tw));
   await appendReview(app, file, lines);
+}
+
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+/** The review line for a forecast linked to its market after it was made: both of you over the same time. */
+function sinceLink(tw: TimeWeighted): string {
+  return `- Against the market since it was linked on ${stamp(tw.marketFrom!).slice(0, 10)}: you ${tw.youVsMarket!.toFixed(3)} · market ${tw.market!.toFixed(3)}.${verdict(tw.youVsMarket!, tw.market)}`;
 }
 
 const verdict = (a: number, b?: number) => (b === undefined ? "" : a < b ? " You beat the market." : a > b ? " The market beat you." : " Tie with the market.");
@@ -325,9 +337,10 @@ export async function resolveMulti(app: App, file: TFile, winner: number | "void
       ? `- Brier, last forecast: ${you.toFixed(3)} (lower is better; spreading evenly over the ${f.options.length} options would score ${even}).`
       : `- Brier, last forecast: you ${you.toFixed(3)} · market ${mkt.toFixed(3)} (lower is better; spreading evenly would score ${even}).${verdict(you, mkt)}`,
   ];
-  if (tw.points > 1) {
-    lines.push(`- Brier, averaged over time (${tw.points} forecasts, each counted for as long as it stood): ${tw.market !== undefined ? `you ${tw.you.toFixed(3)} · market ${tw.market.toFixed(3)}.${verdict(tw.you, tw.market)}` : `${tw.you.toFixed(3)}.`}`);
+  if (tw.points > 1 || tw.marketFrom !== undefined) {
+    lines.push(`- Brier, averaged over time (${plural(tw.points, "forecast")}, each counted for as long as it stood): ${tw.market !== undefined && tw.marketFrom === undefined ? `you ${tw.you.toFixed(3)} · market ${tw.market.toFixed(3)}.${verdict(tw.you, tw.market)}` : `${tw.you.toFixed(3)}.`}`);
   }
+  if (tw.market !== undefined && tw.marketFrom !== undefined) lines.push(sinceLink(tw));
   await appendReview(app, file, lines);
 }
 
@@ -433,4 +446,97 @@ export async function migrateHistories(app: App): Promise<number> {
     n++;
   }
   return n;
+}
+
+/** What linking writes: the market (for multiple choice, the event and each option's answer) and its price now. */
+export interface LinkData {
+  market: MarketSpec;
+  /** Yes/no: the market's price now. */
+  marketP?: number;
+  /** Multiple choice: each option's answer ("" for Other) and the market's probability for each option now. */
+  optionMarkets?: string[];
+  marketProbs?: number[];
+  /** Multiple choice: new option names (only the Other option may be renamed), else the current ones. */
+  options?: string[];
+}
+
+/**
+ * Link a forecast made without a market to one now. Your forecast doesn't change: a history point is
+ * added with it and the market's price, and `linked_at` (the same minute) marks where you start being
+ * compared with the market. Anything left from an earlier market (`market_p_initial`, `blind`) is removed,
+ * and a ```market``` block is added unless the note has one. Throws if the forecast can't be linked.
+ */
+export async function linkForecast(app: App, file: TFile, d: LinkData, now = Date.now()): Promise<void> {
+  const fmNow = app.metadataCache.getFileCache(file)?.frontmatter;
+  const f = fromFrontmatter(file.path, file.basename, fmNow);
+  if (!f) throw new Error("This note isn't a forecast.");
+  const problem = linkProblem(f, fmNow!);
+  if (problem) throw new Error(problem);
+  if (f.options) return linkMulti(app, file, f, d, now);
+  if (d.optionMarkets) throw new Error("A yes/no forecast links to one market, not to an event's answers.");
+  if (d.marketP === undefined || !(d.marketP >= 0 && d.marketP <= 1)) throw new Error("The market has no price to link with.");
+  // linkProblem made sure there's dated history.
+  const prior = (await currentHistory(app, file, fmNow!)).filter((h) => h.t > 0);
+  // Never before your last forecast: the link point has to come after it.
+  const t = Math.max(now, ...prior.map((h) => h.t));
+  await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+    fm.market = specToString(d.market);
+    if (d.market.outcome) fm.outcome = d.market.outcome; else delete fm.outcome;
+    fm.market_p = round(d.marketP!);
+    delete fm.market_p_initial;
+    delete fm.blind;
+    fm.linked_at = stamp(t);
+    fm.history = [...prior.map(formatPoint), point(f.forecast, d.marketP, t)];
+  });
+  await addMarketBlock(app, file, d.market);
+  await appendToSection(app, file, "## Log", logLine(`linked to ${specToString(d.market)}${d.market.outcome ? ` (${d.market.outcome})` : ""}`, f.forecast, d.marketP));
+}
+
+async function linkMulti(app: App, file: TFile, f: Forecast, d: LinkData, now: number): Promise<void> {
+  const n = f.options!.length;
+  if (d.market.provider === "manifold") throw new Error("Only Kalshi and Polymarket events can be linked to a multiple-choice forecast.");
+  const ids = d.optionMarkets ? parseOptionMarkets(d.optionMarkets, n) : undefined;
+  if (!ids) throw new Error("Each option needs its answer (and only Other may have none).");
+  const ms = checkMarketProbs(n, d.marketProbs);
+  if (!ms) throw new Error("The market has no prices to link with.");
+  const options = d.options ?? f.options!;
+  roundProbs(options, f.probs!); // throws on bad names
+  const k = ids.indexOf("");
+  if (options.some((o, i) => i !== k && o !== f.options![i])) throw new Error("Only the Other option can be renamed.");
+  const prior = f.history.filter((h) => h.t > 0);
+  const t = Math.max(now, ...prior.map((h) => h.t));
+  await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+    fm.market = specToString(d.market);
+    delete fm.outcome;
+    fm.options = options;
+    fm.option_markets = ids;
+    fm.market_p = ms;
+    delete fm.market_p_initial;
+    delete fm.blind;
+    fm.linked_at = stamp(t);
+    fm.history = [...prior.map(formatPoint), multiPoint(f.probs!, ms, t)];
+  });
+  await addMarketBlock(app, file, d.market);
+  const renamed = k >= 0 && options[k] !== f.options![k] ? ` ("${f.options![k]}" renamed to ${options[k]})` : "";
+  await appendToSection(app, file, "## Log", logLine(`linked to ${specToString(d.market)}${renamed}`, f.probs, ms));
+}
+
+/** Adds a ```market``` block above the chart (or the first heading), unless the note has one already. */
+async function addMarketBlock(app: App, file: TFile, m: MarketSpec) {
+  await app.vault.process(file, (text) => {
+    if (/^\s*```market\s*$/m.test(text)) return text;
+    const eol = eolOf(text);
+    const lines = text.split(/\r?\n/);
+    // Past the frontmatter (a forecast always has it).
+    const start = lines.findIndex((l, i) => i > 0 && l.trim() === "---") + 1;
+    const at = (re: RegExp) => { const i = lines.findIndex((l, j) => j >= start && re.test(l)); return i; };
+    let i = at(/^\s*```forecast-chart\s*$/);
+    if (i < 0) i = at(/^#{1,6}\s/);
+    if (i < 0) {
+      // Nothing to go above: at the end.
+      return `${text.replace(/\s*$/, "")}${eol}${eol}${marketBlock(m).join(eol)}`;
+    }
+    lines.splice(i, 0, ...marketBlock(m));
+    return lines.join(eol);
+  });
 }
