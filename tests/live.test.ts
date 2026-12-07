@@ -1,5 +1,5 @@
 /**
- * Checks against the real Kalshi and Polymarket APIs. Run with `npm run test:live`.
+ * Checks against the real Kalshi, Polymarket and Manifold APIs. Run with `npm run test:live`.
  * These catch API changes the unit tests' fakes can't.
  */
 import { describe, it } from "node:test";
@@ -64,5 +64,29 @@ describe("live market APIs", { timeout: 120_000 }, () => {
     } else console.log("   (no single-market event with distinct slug found; skipped)");
     try { await lookup({ provider: "polymarket", id: "definitely-not-a-real-market-xyz" }, KB); eq("nonexistent pm rejected", false, true); }
     catch (e) { eq("nonexistent pm rejected", /not found/.test((e as Error).message), true); }
+
+    console.log("— live: Manifold");
+    const MF = "https://api.manifold.markets/v0";
+    const search = (filter: string) => fetch(`${MF}/search-markets?term=&filter=${filter}&contractType=BINARY&sort=most-popular&limit=100`).then((r) => r.json());
+    const openM = (await search("open"))[0];
+    const mo = await lookup({ provider: "manifold", id: openM.slug }, KB);
+    console.log("   manifold:", mo.title, "p=", mo.p, "end=", mo.endDate);
+    eq("manifold open has p", typeof mo.p, "number");
+    eq("manifold open unresolved", await checkResolution({ provider: "manifold", id: openM.slug }, KB), null);
+    const cmM = await checkMarket({ provider: "manifold", id: openM.slug }, KB);
+    eq("checkMarket open manifold -> price", [cmM.resolution, typeof cmM.p], [null, "number"]);
+    const resolvedM: any[] = await search("resolved");
+    for (const [r, want] of [["YES", { result: "yes" }], ["NO", { result: "no" }], ["CANCEL", { result: "void" }], ["MKT", { result: "void" }]] as const) {
+      const m = resolvedM.find((x) => x.resolution === r);
+      if (m) eq(`manifold ${m.slug.slice(0, 30)} ${r}`, await checkResolution({ provider: "manifold", id: m.slug }, KB), want);
+      else console.log(`   (no ${r} question in the sample; skipped)`);
+    }
+    const mc = (await fetch(`${MF}/search-markets?term=&filter=open&contractType=MULTIPLE_CHOICE&limit=1`).then((r) => r.json()))[0];
+    if (mc) {
+      try { await lookup({ provider: "manifold", id: mc.slug }, KB); eq("manifold multiple choice rejected", false, true); }
+      catch (e) { eq("manifold multiple choice rejected", /only yes\/no/.test((e as Error).message), true); }
+    }
+    try { await lookup({ provider: "manifold", id: "definitely-not-a-real-question-xyz" }, KB); eq("nonexistent manifold rejected", false, true); }
+    catch (e) { eq("nonexistent manifold rejected", /not found/.test((e as Error).message), true); }
   });
 });

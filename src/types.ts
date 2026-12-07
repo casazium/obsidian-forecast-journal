@@ -1,8 +1,20 @@
-export type Provider = "kalshi" | "polymarket";
+export type Provider = "kalshi" | "polymarket" | "manifold";
+
+/** Display names, also the order providers are listed in. */
+export const PROVIDER_NAME: Record<Provider, string> = { kalshi: "Kalshi", polymarket: "Polymarket", manifold: "Manifold" };
+
+/** Matches `provider:id` (case-insensitive provider); group 1 is the provider, group 2 the id. */
+export const PREFIXED_SPEC = /^(kalshi|polymarket|manifold)\s*:\s*(\S+)$/i;
+
+/** A spec from a provider name and id as written: Kalshi tickers are upper case, slugs are kept as given. */
+export function makeSpec(provider: string, id: string): MarketSpec {
+  const p = provider.toLowerCase() as Provider;
+  return { provider: p, id: p === "kalshi" ? id.toUpperCase() : id };
+}
 
 export interface MarketSpec {
   provider: Provider;
-  /** Kalshi market ticker, or Polymarket market slug. */
+  /** Kalshi market ticker, or Polymarket / Manifold market slug. */
   id: string;
   /** Polymarket only: which outcome to track (defaults to the first, usually "Yes"). */
   outcome?: string;
@@ -42,14 +54,14 @@ export function headline(q: Quote): number | undefined {
 
 export function parseSpec(source: string): MarketSpec | string {
   const lines = source.split("\n").map((l) => l.trim()).filter(Boolean);
-  if (!lines.length) return "Empty market block. Use e.g. `kalshi:KXWC-30-ESP` or `polymarket:<slug>`.";
-  const m = /^(kalshi|polymarket)\s*:\s*(\S+)$/i.exec(lines[0]);
-  if (!m) return `First line must be \`kalshi:<TICKER>\` or \`polymarket:<slug>\`, got: ${lines[0]}`;
-  const spec: MarketSpec = { provider: m[1].toLowerCase() as Provider, id: m[2] };
+  const usage = "`kalshi:<TICKER>`, `polymarket:<slug>` or `manifold:<slug>`";
+  if (!lines.length) return `Empty market block. Use e.g. ${usage}.`;
+  const m = PREFIXED_SPEC.exec(lines[0]);
+  if (!m) return `First line must be ${usage}, got: ${lines[0]}`;
+  const spec = makeSpec(m[1], m[2]);
   for (const l of lines.slice(1)) {
     const kv = /^(\w+)\s*:\s*(.+)$/.exec(l);
-    if (kv && kv[1].toLowerCase() === "outcome") spec.outcome = kv[2].trim();
+    if (kv && kv[1].toLowerCase() === "outcome" && spec.provider === "polymarket") spec.outcome = kv[2].trim();
   }
-  if (spec.provider === "kalshi") spec.id = spec.id.toUpperCase();
   return spec;
 }

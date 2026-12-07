@@ -290,7 +290,7 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
 }
 
 const LATE_DESC = "Forecasts first made less than this many days before their question resolved are left out of your Brier, log score, calibration and topics (anyone scores well when the answer is nearly known). They still count against the market. 0 counts every forecast.";
-const NETWORK_NOTE = "Read-only market data: Kalshi (REST) and Polymarket (Gamma/CLOB REST + public WebSocket). No accounts, no API keys, no trading. Live prices are fetched only for market blocks on screen; resolution checks run on the schedule above.";
+const NETWORK_NOTE = "Read-only market data: Kalshi (REST), Polymarket (Gamma/CLOB REST + public WebSocket) and Manifold (REST). No accounts, no API keys, no trading. Live prices are fetched only for market blocks on screen; resolution checks run on the schedule above.";
 
 type NumberKey = "autoCheckHours" | "lateDays" | "dueSoonDays" | "staleDays" | "driftPoints" | "kalshiPollSeconds";
 const MIN: Record<NumberKey, number> = { autoCheckHours: 0, lateDays: 0, dueSoonDays: 0, staleDays: 1, driftPoints: 1, kalshiPollSeconds: 10 };
@@ -325,7 +325,7 @@ class SettingsTab extends PluginSettingTab {
           control: { type: "toggle", key: "dailyNotice" } },
       ] },
       { type: "group", heading: "Market data", items: [
-        { name: "Kalshi poll interval (seconds)", desc: "For live Kalshi prices. Minimum 10.",
+        { name: "Poll interval (seconds)", desc: "How often live Kalshi and Manifold prices are refreshed (Polymarket streams). Minimum 10.",
           control: { type: "number", key: "kalshiPollSeconds", min: 10, validate: minMsg("kalshiPollSeconds") } },
         { name: "Kalshi API base URL", desc: "Change this if Kalshi moves hosts.",
           control: { type: "text", key: "kalshiBaseUrl", placeholder: DEFAULTS.kalshiBaseUrl } },
@@ -401,7 +401,7 @@ class SettingsTab extends PluginSettingTab {
       }));
 
     new Setting(containerEl).setName("Market data").setHeading();
-    new Setting(containerEl).setName("Kalshi poll interval (seconds)").setDesc("For live Kalshi prices. Minimum 10.")
+    new Setting(containerEl).setName("Poll interval (seconds)").setDesc("How often live Kalshi and Manifold prices are refreshed (Polymarket streams). Minimum 10.")
       .addText((t) => t.setValue(String(this.plugin.settings.kalshiPollSeconds)).onChange(async (v) => {
         const n = Number(v);
         if (Number.isFinite(n) && n >= 10) { this.plugin.settings.kalshiPollSeconds = n; await this.plugin.saveSettings(); }

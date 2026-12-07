@@ -1,4 +1,4 @@
-import { MarketSpec } from "../types";
+import { MarketSpec, PREFIXED_SPEC, makeSpec } from "../types";
 import { HistoryPoint, parseHistory, parseStamp, synthesizeHistory } from "./history";
 
 /**
@@ -6,7 +6,7 @@ import { HistoryPoint, parseHistory, parseStamp, synthesizeHistory } from "./his
  *
  *   type: forecast
  *   question: "Will X happen by Y?"
- *   market: polymarket:some-slug        # optional
+ *   market: polymarket:some-slug        # optional; or kalshi:TICKER, manifold:slug
  *   outcome: No                         # optional, Polymarket only
  *   forecast: 0.35                      # your latest probability
  *   market_p: 0.52                      # market price when you made that forecast
@@ -101,14 +101,10 @@ export function fmtPct(p?: number, digits = 0): string {
 
 export function parseMarketField(market: unknown, outcome: unknown): MarketSpec | undefined {
   if (typeof market !== "string") return undefined;
-  const m = /^(kalshi|polymarket)\s*:\s*(\S+)$/i.exec(market.trim());
+  const m = PREFIXED_SPEC.exec(market.trim());
   if (!m) return undefined;
-  const provider = m[1].toLowerCase() as MarketSpec["provider"];
-  return {
-    provider,
-    id: provider === "kalshi" ? m[2].toUpperCase() : m[2],
-    outcome: provider === "polymarket" && typeof outcome === "string" && outcome.trim() ? outcome.trim() : undefined,
-  };
+  const spec = makeSpec(m[1], m[2]);
+  return { ...spec, outcome: spec.provider === "polymarket" && typeof outcome === "string" && outcome.trim() ? outcome.trim() : undefined };
 }
 
 /** Scalar frontmatter value as a string; objects and lists aren't valid here. */

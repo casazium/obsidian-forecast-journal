@@ -1,6 +1,6 @@
 import { requestUrl } from "obsidian";
-import { ClobMidpoint, GammaEvent, GammaMarket, KalshiMarket, KalshiMarketResponse, parseList, toNum } from "../api";
-import { MarketSpec } from "../types";
+import { ClobMidpoint, GammaEvent, GammaMarket, KalshiMarket, KalshiMarketResponse, MANIFOLD, ManifoldMarket, parseList, toNum } from "../api";
+import { MarketSpec, PREFIXED_SPEC, PROVIDER_NAME, makeSpec } from "../types";
 import { fmtPct } from "./schema";
 
 /**
@@ -28,7 +28,7 @@ export interface MarketInfo {
  * In blind mode the price is left out (and says so), so it can't anchor the number you're about to give.
  */
 export function describeMarket(i: MarketInfo, blind = false): string {
-  const prov = i.spec.provider === "kalshi" ? "Kalshi" : "Polymarket";
+  const prov = PROVIDER_NAME[i.spec.provider];
   const side = i.spec.outcome ? ` (${i.spec.outcome})` : "";
   const price = blind ? " · price hidden until you save (blind mode)" : i.p !== undefined ? ` · market now ${fmtPct(i.p, 1)}` : " · no price yet";
   return `${prov}: ${i.title}${side}${price}${i.endDate ? ` · ends ${i.endDate}` : ""}`;
@@ -57,16 +57,20 @@ async function getJson<T>(url: string): Promise<T> {
 }
 
 /**
- * Accepts `kalshi:TICKER`, `polymarket:slug`, a bare Kalshi ticker, or a polymarket.com URL.
- * Returns a spec, or an error message.
+ * Accepts `kalshi:TICKER`, `polymarket:slug`, `manifold:slug`, a bare Kalshi ticker, or a polymarket.com
+ * or manifold.markets URL. Returns a spec, or an error message.
  */
 export function parseMarketInput(input: string): MarketSpec | string {
   const s = input.trim();
   if (!s) return "Enter a market";
-  const pref = /^(kalshi|polymarket)\s*:\s*(\S+)$/i.exec(s);
-  if (pref) {
-    const provider = pref[1].toLowerCase() as MarketSpec["provider"];
-    return { provider, id: provider === "kalshi" ? pref[2].toUpperCase() : pref[2] };
+  const pref = PREFIXED_SPEC.exec(s);
+  if (pref) return makeSpec(pref[1], pref[2]);
+  if (/manifold\.markets/i.test(s)) {
+    // https://manifold.markets/<user>/<slug>, optionally under /embed/, with any query or #fragment.
+    const parts = s.replace(/[?#].*$/, "").replace(/^.*?manifold\.markets\/?/i, "").split("/").filter(Boolean);
+    if (parts[0]?.toLowerCase() === "embed") parts.shift();
+    if (parts.length === 2) return { provider: "manifold", id: parts[1] };
+    return "For Manifold, paste a question's link (manifold.markets/<user>/<question>) or manifold:<slug>";
   }
   const pm = /polymarket\.com\/(?:[a-z-]+\/)?(event|market)\/([^/?#]+)(?:\/([^/?#]+))?/i.exec(s);
   if (pm) return { provider: "polymarket", id: pm[3] ?? pm[2] }; // event URL with one market also works (see gammaMarket)
@@ -76,7 +80,7 @@ export function parseMarketInput(input: string): MarketSpec | string {
     return "For Kalshi, paste the market ticker (e.g. KXWC-30-ESP) rather than the page URL";
   }
   if (/^KX[A-Z0-9.-]+$/i.test(s)) return { provider: "kalshi", id: s.toUpperCase() };
-  return "Use kalshi:<TICKER>, polymarket:<slug>, or a polymarket.com link";
+  return "Use kalshi:<TICKER>, polymarket:<slug>, manifold:<slug>, or a polymarket.com or manifold.markets link";
 }
 
 export function specToString(s: MarketSpec): string {
@@ -126,9 +130,50 @@ function outcomeIndex(outcomes: string[], outcome?: string): number {
   return i;
 }
 
+// ---------- Manifold ----------
+
+async function manifoldMarket(slug: string): Promise<ManifoldMarket> {
+  let m: ManifoldMarket | null;
+  try {
+    m = await getJson<ManifoldMarket | null>(`${MANIFOLD}/slug/${encodeURIComponent(slug)}`);
+  } catch (e) {
+    if ((e as Error).message === "Market not found") throw new Error(`Manifold question "${slug}" not found`);
+    throw e;
+  }
+  if (!m?.slug) throw new Error("Unexpected Manifold response");
+  if (m.outcomeType !== "BINARY") {
+    throw new Error(`That's a ${(m.outcomeType ?? "non-binary").toLowerCase().replace(/_/g, " ")} question; only yes/no Manifold questions can be linked`);
+  }
+  return m;
+}
+
+/** CANCEL and MKT (resolved to a percentage rather than YES or NO) can't be scored as yes/no: void. */
+function manifoldResolution(m: ManifoldMarket): Resolution {
+  if (!m.isResolved) return null;
+  const r = (m.resolution ?? "").toUpperCase();
+  if (r === "YES" || r === "NO") return { result: r === "YES" ? "yes" : "no" };
+  if (r === "CANCEL" || r === "MKT") return { result: "void" };
+  return null; // resolved with something unrecognised: leave it open rather than guess
+}
+
+const manifoldP = (m: ManifoldMarket) => {
+  const p = num(m.probability);
+  return p !== undefined && p >= 0 && p <= 1 ? p : undefined;
+};
+
 // ---------- Public API ----------
 
 export async function lookup(spec: MarketSpec, kalshiBase: string): Promise<MarketInfo> {
+  if (spec.provider === "manifold") {
+    const m = await manifoldMarket(spec.id);
+    return {
+      spec: { provider: "manifold", id: m.slug ?? spec.id },
+      title: m.question ?? spec.id,
+      p: manifoldP(m),
+      endDate: m.closeTime ? new Date(m.closeTime).toISOString().slice(0, 10) : undefined,
+      url: m.url,
+    };
+  }
   if (spec.provider === "kalshi") {
     const m = await kalshiMarket(kalshiBase, spec.id);
     const base = m.title ?? spec.id;
@@ -163,6 +208,7 @@ export async function lookup(spec: MarketSpec, kalshiBase: string): Promise<Mark
 
 /** Has the market resolved? Returns the result for the tracked outcome, or null if still open. */
 export async function checkResolution(spec: MarketSpec, kalshiBase: string): Promise<Resolution> {
+  if (spec.provider === "manifold") return manifoldResolution(await manifoldMarket(spec.id));
   if (spec.provider === "kalshi") {
     const m = await kalshiMarket(kalshiBase, spec.id);
     const r = (m.result ?? "").toLowerCase();
@@ -192,6 +238,11 @@ export interface MarketCheck {
 
 /** Resolution check plus the current price (for "the market moved since your forecast" reminders). */
 export async function checkMarket(spec: MarketSpec, kalshiBase: string): Promise<MarketCheck> {
+  if (spec.provider === "manifold") {
+    const m = await manifoldMarket(spec.id);
+    const resolution = manifoldResolution(m);
+    return resolution ? { resolution } : { resolution: null, p: manifoldP(m) };
+  }
   if (spec.provider === "kalshi") {
     const m = await kalshiMarket(kalshiBase, spec.id);
     const r = (m.result ?? "").toLowerCase();

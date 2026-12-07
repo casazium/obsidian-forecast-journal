@@ -45,7 +45,7 @@ export function parseInline(raw: string): InlineParse | null {
     if (isIsoDate(part)) out.resolves = part;
     else if (topic) out.topic = topic;
     else if (typeof parseMarketInput(part) !== "string") out.market = part;
-    else return { kind: "error", message: `Didn't understand "${part}". Use a market (kalshi:… / polymarket:… / link), a date (YYYY-MM-DD) or #topic.` };
+    else return { kind: "error", message: `Didn't understand "${part}". Use a market (kalshi:… / polymarket:… / manifold:… / link), a date (YYYY-MM-DD) or #topic.` };
   }
   return out;
 }

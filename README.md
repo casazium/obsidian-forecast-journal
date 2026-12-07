@@ -1,6 +1,6 @@
 # Forecast Journal for Obsidian
 
-Write down probability forecasts, benchmark each one against the live Kalshi or Polymarket price at the
+Write down probability forecasts, benchmark each one against the live Kalshi, Polymarket or Manifold price at the
 moment you made it, let the market resolve it for you, and track your calibration over time.
 Read-only: no accounts, no API keys, no trading.
 
@@ -25,9 +25,13 @@ Requires Obsidian 1.8.7 or later. Desktop and mobile.
 ## Use
 
 ![New forecast: look up a market and record your probability next to its price](docs/new-forecast.png)
-- **New forecast** (command palette or the target ribbon icon): paste `kalshi:TICKER`, `polymarket:slug` or a polymarket.com link
-  (optional), press Enter to look it up (fills question, end date, outcome), enter your probability.
+- **New forecast** (command palette or the target ribbon icon): paste `kalshi:TICKER`, `polymarket:slug`, `manifold:slug`, or a
+  polymarket.com or manifold.markets link (optional), press Enter to look it up (fills question, end date, outcome), enter your probability.
   The market's price at that moment is saved next to yours.
+- **Manifold** questions work like the other markets: yes/no questions only (multiple-choice and numeric
+  ones are refused). Manifold trades play money, so its prices are a looser benchmark than Kalshi's or
+  Polymarket's, but it covers far more questions. A question its creator cancels, or resolves to a
+  percentage rather than YES or NO, resolves your forecast as void.
 - **Blind mode** (setting, off by default): New forecast doesn't show the market price until you've saved
   your own number, so it can't anchor you; the message after saving tells you where the market was. As on
   Metaculus, it only covers your first forecast: after that the price shows in the note, the dashboard
@@ -140,7 +144,7 @@ Plain frontmatter, so Bases/Dataview can query it too:
 ```yaml
 type: forecast
 question: "Will X happen by Y?"
-market: polymarket:some-slug   # optional; or kalshi:TICKER
+market: polymarket:some-slug   # optional; or kalshi:TICKER, manifold:slug
 outcome: No                    # optional, Polymarket only
 forecast: 0.30                 # your latest probability
 market_p: 0.41                 # market price when you made that forecast
@@ -153,7 +157,7 @@ topic: Politics
 status: open                   # open | resolved | void
 result: yes                    # once resolved
 resolved: 2027-04-20
-resolution_source: polymarket  # kalshi | polymarket | manual
+resolution_source: polymarket  # kalshi | polymarket | manifold | manual
 resolved_at: 2027-04-20 09:15
 origin: "[[Daily/2026-12-06]]"   # inline forecasts: the note it was written in
 exclude_from_stats: true       # optional: leave out of every score
@@ -215,6 +219,8 @@ harder than Brier, and is shown against the market's when both were scored.
 - **Polymarket**: `gamma-api.polymarket.com` (market lookup; resolution via `?slug=…&closed=true`, which is
   not CDN-cached), `clob.polymarket.com/midpoint` (current price at forecast time), and the public WebSocket
   `wss://ws-subscriptions-clob.polymarket.com/ws/market` for live embeds.
+- **Manifold**: `GET api.manifold.markets/v0/slug/{slug}` (public REST) for lookup, resolution and live
+  embeds, which poll on the same interval as Kalshi.
 - Live prices are fetched only for blocks and chips on screen while the window is visible. Resolution checks
   run on startup, on the schedule, and on demand, only for open forecasts that link a market; for markets
   still open they record the current price (in the plugin's `data.json`) for the "market moved" reminder.
@@ -230,7 +236,7 @@ harder than Brier, and is shown against the market's when both were scored.
   `inline.ts` (inline chips: Reading view post-processor and Live Preview CodeMirror widget), `modals.ts`,
   `resolver.ts`, `dashboard.ts`.
 - `src/`: live market layer: `hub.ts` (one feed per market, paused when off screen), `polymarket.ts`,
-  `kalshi.ts`, `feed.ts`, `embed.ts`; `api.ts` (types for the market API responses).
+  `kalshi.ts`, `manifold.ts`, `feed.ts`, `poll-feed.ts` (shared polling and backoff), `embed.ts`; `api.ts` (types for the market API responses).
 
 ## Development
 ```
@@ -239,7 +245,7 @@ npm run dev        # watch build to main.js
 npm run lint       # eslint with eslint-plugin-obsidianmd (the community review rules)
 npm test           # offline unit tests (Node's test runner; no network)
 npm run test:coverage  # the same, with a coverage report; fails below 98% of branches or 100% of functions
-npm run test:live  # also checks the real Kalshi and Polymarket APIs
+npm run test:live  # also checks the real Kalshi, Polymarket and Manifold APIs
 npm run build      # type-check + production build
 ```
 Tests live in `tests/unit/`, one file per area, run against an in-memory vault (`tests/helpers.ts`), a

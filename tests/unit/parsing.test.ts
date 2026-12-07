@@ -46,7 +46,9 @@ describe("parseMarketField", () => {
     assert.equal(parseMarketField("polymarket:s", "  ")?.outcome, undefined);
     assert.equal(parseMarketField("polymarket:s", 3)?.outcome, undefined);
   });
-  for (const v of [undefined, null, 3, "", "manifold:abc", "kalshi:", "polymarket:two words", ["kalshi:X"]]) {
+  it("keeps a manifold slug as written and ignores outcome", () =>
+    assert.deepEqual(parseMarketField("Manifold:Will-AI-Pass", "No"), { provider: "manifold", id: "Will-AI-Pass", outcome: undefined }));
+  for (const v of [undefined, null, 3, "", "metaculus:abc", "manifold:", "kalshi:", "polymarket:two words", ["kalshi:X"]]) {
     it(`rejects ${JSON.stringify(v)}`, () => assert.equal(parseMarketField(v, undefined), undefined));
   }
 });
@@ -171,6 +173,13 @@ describe("parseMarketInput", () => {
     ["polymarket.com/es/event/foo-bar", { provider: "polymarket", id: "foo-bar" }],
     ["https://kalshi.com/markets/kxwc/world-cup/KXWC-30-ESP", { provider: "kalshi", id: "KXWC-30-ESP" }],
     ["https://kalshi.com/markets/kxhighny/x/kxhighny-26dec05-b65.5?ref=1", { provider: "kalshi", id: "KXHIGHNY-26DEC05-B65.5" }],
+    ["manifold:will-ai-pass-the-bar", { provider: "manifold", id: "will-ai-pass-the-bar" }],
+    ["MANIFOLD : Mixed-Case-Slug", { provider: "manifold", id: "Mixed-Case-Slug" }],
+    ["https://manifold.markets/Jack1/bitcoin-above-55k", { provider: "manifold", id: "bitcoin-above-55k" }],
+    ["https://manifold.markets/Jack1/bitcoin-above-55k?r=abc#comments", { provider: "manifold", id: "bitcoin-above-55k" }],
+    ["manifold.markets/Jack1/bitcoin-above-55k/", { provider: "manifold", id: "bitcoin-above-55k" }],
+    ["https://manifold.markets/embed/Jack1/bitcoin-above-55k", { provider: "manifold", id: "bitcoin-above-55k" }],
+    ["https://www.manifold.markets/Jack1/bitcoin-above-55k", { provider: "manifold", id: "bitcoin-above-55k" }],
   ];
   for (const [input, want] of good) it(`parses ${input}`, () => assert.deepEqual(parseMarketInput(input), want));
 
@@ -178,7 +187,12 @@ describe("parseMarketInput", () => {
     ["", /Enter a market/],
     ["   ", /Enter a market/],
     ["hello", /Use kalshi/],
-    ["manifold:abc", /Use kalshi/],
+    ["metaculus:abc", /Use kalshi/],
+    ["manifold:", /Use kalshi/],
+    ["https://manifold.markets/Jack1", /For Manifold, paste a question's link/],
+    ["https://manifold.markets/", /For Manifold/],
+    ["https://manifold.markets/browse/a/b", /For Manifold/],
+    ["https://manifold.markets/embed/Jack1", /For Manifold/],
     ["https://example.com/event/x", /Use kalshi/],
     ["https://kalshi.com/markets/kxwc/world-cup", /paste the market ticker/],
   ];
@@ -191,7 +205,7 @@ describe("parseMarketInput", () => {
   }
 
   it("specToString round-trips through the parser", () => {
-    for (const s of [{ provider: "kalshi" as const, id: "KXA-1" }, { provider: "polymarket" as const, id: "a-b" }]) {
+    for (const s of [{ provider: "kalshi" as const, id: "KXA-1" }, { provider: "polymarket" as const, id: "a-b" }, { provider: "manifold" as const, id: "c-d" }]) {
       assert.deepEqual(parseMarketInput(specToString(s)), s);
     }
   });
@@ -223,7 +237,10 @@ describe("market blocks (parseSpec)", () => {
   it("ignores unknown keys and junk lines after the first", () =>
     assert.deepEqual(parseSpec("polymarket:slug\ncolor: red\n???"), { provider: "polymarket", id: "slug" }));
   it("explains an empty block", () => assert.match(parseSpec("\n  \n") as string, /Empty market block/));
-  it("explains a bad first line", () => assert.match(parseSpec("manifold:x") as string, /First line must be/));
+  it("explains a bad first line", () => assert.match(parseSpec("metaculus:x") as string, /First line must be.*manifold:<slug>/));
+  it("parses a manifold block, ignoring an outcome line (yes/no questions only)", () =>
+    assert.deepEqual(parseSpec("manifold:Some-Slug\noutcome: No"), { provider: "manifold", id: "Some-Slug" }));
+  it("ignores an outcome line for kalshi too", () => assert.deepEqual(parseSpec("kalshi:kxa\noutcome: No"), { provider: "kalshi", id: "KXA" }));
 });
 
 describe("specKey and headline", () => {

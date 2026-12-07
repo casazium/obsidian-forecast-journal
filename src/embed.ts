@@ -1,6 +1,6 @@
 import { MarkdownRenderChild } from "obsidian";
 import { MarketHub, Subscription } from "./hub";
-import { MarketSpec, Quote, headline } from "./types";
+import { MarketSpec, PROVIDER_NAME, Quote, headline } from "./types";
 
 const pct = (v?: number, digits = 1) => (v === undefined ? "—" : `${(v * 100).toFixed(digits)}%`);
 
@@ -42,7 +42,7 @@ export class MarketEmbed extends MarkdownRenderChild {
   onload() {
     const root = this.containerEl.createDiv({ cls: "mkt-embed" });
     const head = root.createDiv({ cls: "mkt-head" });
-    head.createSpan({ cls: "mkt-provider", text: this.spec.provider === "kalshi" ? "Kalshi" : "Polymarket" });
+    head.createSpan({ cls: "mkt-provider", text: PROVIDER_NAME[this.spec.provider] });
     this.titleEl = head.createDiv({ cls: "mkt-title", text: this.spec.id });
     const body = root.createDiv({ cls: "mkt-body" });
     this.probEl = body.createDiv({ cls: "mkt-prob", text: "…" });
@@ -81,9 +81,15 @@ export class MarketEmbed extends MarkdownRenderChild {
     }
     const h = headline(q);
     this.probEl.setText(h === undefined ? "—" : pct(h, h < 0.1 || h > 0.9 ? 1 : 0));
-    this.probEl.setAttr("title", "Mid of bid/ask when the spread is ≤10 pts, else last trade");
-    const outcome = q.outcome && q.outcome !== "Yes" ? `${q.outcome} · ` : "";
-    this.detailEl.setText(`${outcome}bid ${pct(q.bid)} · ask ${pct(q.ask)} · last ${pct(q.last)}`);
+    if (this.spec.provider === "manifold") {
+      // An automated market maker: one probability, no order book to show.
+      this.probEl.setAttr("title", "Manifold's current probability");
+      this.detailEl.setText("Play-money market · no bid/ask");
+    } else {
+      this.probEl.setAttr("title", "Mid of bid/ask when the spread is ≤10 pts, else last trade");
+      const outcome = q.outcome && q.outcome !== "Yes" ? `${q.outcome} · ` : "";
+      this.detailEl.setText(`${outcome}bid ${pct(q.bid)} · ask ${pct(q.ask)} · last ${pct(q.last)}`);
+    }
     this.renderSpark(q.history);
     this.renderFooter();
   }

@@ -1,10 +1,11 @@
-import { gamma, kalshiMarket, ok, routes } from "../helpers";
+import { gamma, kalshiMarket, manifold, ok, routes } from "../helpers";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { __requests, __setRequestHandler } from "obsidian";
 import { Feed } from "../../src/feed";
 import { KalshiFeed } from "../../src/kalshi";
 import { MarketHub } from "../../src/hub";
+import { ManifoldFeed } from "../../src/manifold";
 import { PolymarketFeed, PolymarketSocket } from "../../src/polymarket";
 import type { Quote } from "../../src/types";
 
@@ -256,6 +257,121 @@ describe("KalshiFeed", () => {
   });
 });
 
+describe("ManifoldFeed", () => {
+  const NOW = 1_000_000; // the fake clock's start
+
+  it("polls the question and publishes its probability as a live quote", async () => {
+    routes({ "/v0/slug/": ok(manifold({ closeTime: NOW + 86_400_000 })) });
+    const f = new ManifoldFeed("will-it-happen", () => 20);
+    f.start();
+    await flush();
+    assert.deepEqual(__requests, ["https://api.manifold.markets/v0/slug/will-it-happen"]);
+    const q = f.quote;
+    assert.deepEqual([q.title, q.outcome, q.url, q.last, q.bid, q.ask, q.status, q.error, q.transport, q.updatedAt],
+      ["Will it happen?", "Yes", "https://manifold.markets/someone/will-it-happen", 0.37, undefined, undefined, "live", undefined, "poll", NOW]);
+    mock.timers.tick(20_000);
+    await flush();
+    assert.equal(__requests.length, 2);
+    f.stop();
+  });
+
+  it("uses the poll setting, never faster than every 10 s", async () => {
+    routes({ "/v0/slug/": ok(manifold()) });
+    const f = new ManifoldFeed("s", () => 1);
+    f.start();
+    await flush();
+    mock.timers.tick(9_999);
+    await flush();
+    assert.equal(__requests.length, 1);
+    mock.timers.tick(1);
+    await flush();
+    assert.equal(__requests.length, 2);
+    f.stop();
+  });
+
+  it("marks a resolved question stale and says how it resolved", async () => {
+    routes({ "/v0/slug/": ok(manifold({ isResolved: true, resolution: "YES", probability: 1 })) });
+    const f = new ManifoldFeed("s", () => 30);
+    f.start();
+    await flush();
+    assert.deepEqual([f.quote.status, f.quote.error, f.quote.last], ["stale", "Resolved YES", 1]);
+    f.stop();
+  });
+
+  it("marks a question whose trading has closed stale", async () => {
+    routes({ "/v0/slug/": ok(manifold({ closeTime: NOW })) }); // closes this very moment
+    const f = new ManifoldFeed("s", () => 30);
+    f.start();
+    await flush();
+    assert.deepEqual([f.quote.status, f.quote.error], ["stale", "Trading has closed"]);
+    f.stop();
+  });
+
+  it("says Resolved alone when the resolution is missing, and falls back to the slug as title", async () => {
+    routes({ "/v0/slug/": ok({ slug: "s", outcomeType: "BINARY", isResolved: true }) });
+    const f = new ManifoldFeed("s", () => 30);
+    f.start();
+    await flush();
+    assert.deepEqual([f.quote.title, f.quote.error, f.quote.last, f.quote.status], ["s", "Resolved", undefined, "stale"]);
+    f.stop();
+  });
+
+  for (const p of [-1, 2, "0.5", null]) {
+    it(`drops an unusable probability (${JSON.stringify(p)})`, async () => {
+      routes({ "/v0/slug/": ok(manifold({ probability: p })) });
+      const f = new ManifoldFeed("s", () => 30);
+      f.start();
+      await flush();
+      assert.equal(f.quote.last, undefined);
+      f.stop();
+    });
+  }
+
+  for (const [name, resp, msg] of [
+    ["an unknown question", { status: 404 }, /Manifold question s not found/],
+    ["a question that isn't yes/no", ok(manifold({ outcomeType: "MULTIPLE_CHOICE" })), /Only yes\/no Manifold questions/],
+  ] as const) {
+    it(`gives up on ${name}`, async () => {
+      routes({ "/v0/slug/": resp });
+      const f = new ManifoldFeed("s", () => 30);
+      f.start();
+      await flush();
+      assert.deepEqual([f.quote.status, f.running], ["error", false]);
+      assert.match(f.quote.error!, msg);
+      mock.timers.tick(10 * 60_000);
+      await flush();
+      f.start(); // stays given up
+      await flush();
+      assert.equal(__requests.length, 1);
+    });
+  }
+
+  for (const [name, resp, msg] of [
+    ["a rate limit", { status: 429 }, /rate limit/],
+    ["a server error", { status: 503 }, /Manifold HTTP 503/],
+    ["an unexpected body", ok({ question: "no slug" }), /Unexpected Manifold response/],
+  ] as const) {
+    it(`retries with backoff after ${name}, then recovers`, async () => {
+      let fail = true;
+      routes({ "/v0/slug/": () => (fail ? resp : ok(manifold())) });
+      const f = new ManifoldFeed("s", () => 30);
+      f.start();
+      await flush();
+      assert.equal(f.quote.status, "error");
+      assert.match(f.quote.error!, msg);
+      assert.equal(f.running, true);
+      mock.timers.tick(30_000);
+      await flush();
+      assert.equal(__requests.length, 1); // first retry waits 60 s
+      fail = false;
+      mock.timers.tick(30_000);
+      await flush();
+      assert.deepEqual([__requests.length, f.quote.status, f.quote.error, f.quote.last], [2, "live", undefined, 0.37]);
+      f.stop();
+    });
+  }
+});
+
 describe("MarketHub", () => {
   const hub = () => new MarketHub({ baseUrl: () => "https://k.test/v2", pollSeconds: () => 30 });
   const K = { provider: "kalshi" as const, id: "KXA" };
@@ -309,6 +425,22 @@ describe("MarketHub", () => {
     s2.unsubscribe();
     mock.timers.tick(60_000);
     assert.equal(h.stats().feeds, 0);
+    h.dispose();
+  });
+
+  it("polls Manifold questions on the Kalshi poll interval", async () => {
+    routes({ "/v0/slug/": ok(manifold()) });
+    const h = hub();
+    let last: Quote | undefined;
+    const s = h.subscribe({ provider: "manifold", id: "will-it-happen" }, (q) => (last = q));
+    s.setVisible(true);
+    await flush();
+    mock.timers.tick(250);
+    assert.deepEqual([last?.title, last?.last, last?.transport], ["Will it happen?", 0.37, "poll"]);
+    mock.timers.tick(30_000);
+    await flush();
+    assert.equal(__requests.filter((u) => u.includes("manifold")).length, 2);
+    assert.equal(h.stats().socket, "idle"); // no Polymarket socket involved
     h.dispose();
   });
 

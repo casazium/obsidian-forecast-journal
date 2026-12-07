@@ -146,3 +146,17 @@ export const at = (s: string) => {
   const [h, mi] = t.split(":").map(Number);
   return new Date(y, mo - 1, da, h, mi).getTime();
 };
+
+/** A Manifold yes/no question, as `GET /v0/slug/{slug}` returns it. */
+export const manifold = (m: Record<string, unknown> = {}) => ({
+  id: "abc123",
+  slug: "will-it-happen",
+  question: "Will it happen?",
+  url: "https://manifold.markets/someone/will-it-happen",
+  outcomeType: "BINARY",
+  probability: 0.37,
+  isResolved: false,
+  resolution: null,
+  closeTime: Date.UTC(2027, 5, 30, 12),
+  ...m,
+});

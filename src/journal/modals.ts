@@ -112,7 +112,7 @@ export class NewForecastModal extends Modal {
     const marketSetting = new Setting(contentEl)
       .setClass("fj-stack")
       .setName("Market (optional)")
-      .setDesc("kalshi:TICKER, polymarket:slug, or a polymarket.com link. Its price is saved next to yours so you can be scored against it.")
+      .setDesc("kalshi:TICKER, polymarket:slug, manifold:slug, or a polymarket.com or manifold.markets link. Its price is saved next to yours so you can be scored against it.")
       .addText((t) => {
         t.setPlaceholder("polymarket:will-…").setValue(this.marketInput).onChange((v) => { this.marketInput = v; this.info = null; this.outcome = undefined; this.renderInfo(); });
         t.inputEl.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); void this.doLookup(); } });

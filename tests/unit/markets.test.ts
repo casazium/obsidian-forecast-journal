@@ -1,4 +1,4 @@
-import { KB, gamma, kalshiMarket, ok, routes } from "../helpers";
+import { KB, gamma, kalshiMarket, manifold, ok, routes } from "../helpers";
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { __requests, __setRequestHandler } from "obsidian";
@@ -255,5 +255,100 @@ describe("blind mode messages", () => {
     assert.equal(savedMessage(0.35, 0.52), "Forecast saved: 35% (market 52%)");
     assert.equal(savedMessage(0.35, undefined), "Forecast saved: 35%");
     assert.equal(savedMessage(0.35, undefined, true), "Forecast saved: 35%");
+  });
+});
+
+describe("Manifold", () => {
+  const M = { provider: "manifold" as const, id: "will-it-happen" };
+
+  it("lookup reads the question, probability, close date and link", async () => {
+    routes({ "/v0/slug/": ok(manifold()) });
+    assert.deepEqual(await lookup(M, KB), {
+      spec: M, title: "Will it happen?", p: 0.37, endDate: "2027-06-30", url: "https://manifold.markets/someone/will-it-happen",
+    });
+    assert.deepEqual(__requests, ["https://api.manifold.markets/v0/slug/will-it-happen"]);
+  });
+
+  it("lookup encodes the slug and keeps Manifold's own slug", async () => {
+    routes({ "/v0/slug/": ok(manifold({ slug: "canonical" })) });
+    const info = await lookup({ ...M, id: "a b" }, KB);
+    assert.equal(__requests[0], "https://api.manifold.markets/v0/slug/a%20b");
+    assert.equal(info.spec.id, "canonical");
+  });
+
+  it("lookup copes with missing fields", async () => {
+    routes({ "/v0/slug/": ok({ slug: "s", outcomeType: "BINARY" }) });
+    assert.deepEqual(await lookup(M, KB), { spec: { provider: "manifold", id: "s" }, title: "will-it-happen", p: undefined, endDate: undefined, url: undefined });
+  });
+
+  for (const p of [-0.1, 1.5, "0.4", null, NaN]) {
+    it(`lookup drops an unusable probability (${String(p)})`, async () => {
+      routes({ "/v0/slug/": ok(manifold({ probability: p })) });
+      const got = (await lookup(M, KB)).p;
+      assert.equal(got, p === "0.4" ? 0.4 : undefined);
+    });
+  }
+  it("lookup keeps 0 and 1 as prices", async () => {
+    for (const p of [0, 1]) {
+      routes({ "/v0/slug/": ok(manifold({ probability: p })) });
+      assert.equal((await lookup(M, KB)).p, p);
+    }
+  });
+
+  for (const [type, words] of [["MULTIPLE_CHOICE", "multiple choice"], ["PSEUDO_NUMERIC", "pseudo numeric"], [undefined, "non-binary"]] as const) {
+    it(`refuses a ${String(type)} question`, async () => {
+      routes({ "/v0/slug/": ok(manifold({ outcomeType: type })) });
+      await assert.rejects(lookup(M, KB), new RegExp(`That's a ${words} question; only yes/no`));
+      await assert.rejects(checkResolution(M, KB), /only yes\/no/);
+    });
+  }
+
+  it("says which question wasn't found", async () => {
+    routes({});
+    await assert.rejects(lookup(M, KB), /Manifold question "will-it-happen" not found/);
+  });
+  it("passes other HTTP errors through", async () => {
+    routes({ "/v0/slug/": { status: 429 } });
+    await assert.rejects(lookup(M, KB), /Rate limited/);
+    routes({ "/v0/slug/": { status: 500 } });
+    await assert.rejects(lookup(M, KB), /HTTP 500/);
+  });
+  for (const body of [null, {}, { question: "no slug" }]) {
+    it(`rejects an unexpected body ${JSON.stringify(body)}`, async () => {
+      routes({ "/v0/slug/": ok(body) });
+      await assert.rejects(lookup(M, KB), /Unexpected Manifold response/);
+    });
+  }
+
+  const resolutions: [boolean, string | null, unknown][] = [
+    [true, "YES", { result: "yes" }], [true, "NO", { result: "no" }], [true, "yes", { result: "yes" }],
+    [true, "CANCEL", { result: "void" }], [true, "MKT", { result: "void" }],
+    [true, null, null], [true, "WEIRD", null], [false, "YES", null], [false, null, null],
+  ];
+  for (const [isResolved, resolution, want] of resolutions) {
+    it(`checkResolution: isResolved ${isResolved}, ${String(resolution)} → ${JSON.stringify(want)}`, async () => {
+      routes({ "/v0/slug/": ok(manifold({ isResolved, resolution })) });
+      assert.deepEqual(await checkResolution(M, KB), want);
+    });
+  }
+
+  it("checkResolution stays open when isResolved is missing, whatever resolution says", async () => {
+    routes({ "/v0/slug/": ok(manifold({ isResolved: undefined, resolution: "YES" })) });
+    assert.equal(await checkResolution(M, KB), null);
+  });
+
+  it("checkMarket returns the result once resolved", async () => {
+    routes({ "/v0/slug/": ok(manifold({ isResolved: true, resolution: "NO" })) });
+    assert.deepEqual(await checkMarket(M, KB), { resolution: { result: "no" } });
+  });
+  it("checkMarket returns the price while open, in one request", async () => {
+    routes({ "/v0/slug/": ok(manifold()) });
+    assert.deepEqual(await checkMarket(M, KB), { resolution: null, p: 0.37 });
+    assert.equal(__requests.length, 1);
+  });
+
+  it("describeMarket names Manifold", () => {
+    assert.equal(describeMarket({ spec: M, title: "Will it happen?", p: 0.37, endDate: "2027-06-30" }), "Manifold: Will it happen? · market now 37.0% · ends 2027-06-30");
+    assert.equal(describeMarket({ spec: M, title: "Will it happen?", p: 0.37 }, true), "Manifold: Will it happen? · price hidden until you save (blind mode)");
   });
 });

@@ -75,3 +75,23 @@ export const toNum = (v: unknown): number | undefined => {
   const n = Number(v);
   return Number.isFinite(n) ? n : undefined;
 };
+
+/** Manifold's public API (no key). */
+export const MANIFOLD = "https://api.manifold.markets/v0";
+
+/** Manifold `GET /v0/slug/{slug}` (only the fields used). */
+export interface ManifoldMarket {
+  id?: string;
+  slug?: string;
+  question?: string;
+  url?: string;
+  /** BINARY for yes/no; others (MULTIPLE_CHOICE, PSEUDO_NUMERIC, …) aren't supported. */
+  outcomeType?: string;
+  /** Current probability of YES (binary markets). */
+  probability?: number;
+  isResolved?: boolean;
+  /** YES, NO, MKT (resolved to a probability) or CANCEL. */
+  resolution?: string | null;
+  /** ms epoch. */
+  closeTime?: number;
+}
