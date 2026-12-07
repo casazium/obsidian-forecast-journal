@@ -2,7 +2,7 @@ import { FakeApp, at, gamma, host, kalshiMarket, ok, routes } from "../helpers";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { Notice, TFile, __setRequestHandler } from "obsidian";
-import { createForecast, eolOf, forecastForFile, listForecasts, migrateHistories, resolveForecast, setExcluded, updateForecast } from "../../src/journal/store";
+import { createForecast, eolOf, forecastForFile, listForecasts, migrateHistories, resolveForecast, setExcluded, setResolves, updateForecast } from "../../src/journal/store";
 import { checkAllResolutions } from "../../src/journal/resolver";
 import { saveAllDrafts, saveDraft } from "../../src/journal/inline";
 import { parseHistory } from "../../src/journal/history";
@@ -440,3 +440,81 @@ describe("saving inline forecasts", () => {
   });
 });
 
+
+describe("setResolves", () => {
+  const setup = (fm: Record<string, unknown> = {}) => {
+    const app = new FakeApp();
+    const file = app.add("F/q.md", { type: "forecast", question: "Q", forecast: 0.4, status: "open", resolves: "2027-01-31", topic: "T", ...fm }, "\n## Log\n- x\n");
+    return { app, file };
+  };
+
+  it("moves the date, logs from and to, and leaves everything else alone", async () => {
+    const { app, file } = setup();
+    assert.equal(await setResolves(app as never, file, "2027-03-15"), true);
+    const fm = app.fm(file.path);
+    assert.deepEqual([fm.resolves, fm.forecast, fm.status, fm.topic, fm.question], ["2027-03-15", 0.4, "open", "T", "Q"]);
+    assert.match(app.body(file.path), /## Log\n- x\n- .* · resolve date moved from 2027-01-31 to 2027-03-15\n$/);
+    assert.equal(forecastForFile(app as never, file)!.resolves, "2027-03-15");
+  });
+
+  it("sets a date on a forecast that had none", async () => {
+    const { app, file } = setup({ resolves: undefined });
+    assert.equal(await setResolves(app as never, file, " 2027-02-01 "), true);
+    assert.equal(app.fm(file.path).resolves, "2027-02-01");
+    assert.match(app.body(file.path), / · resolve date set to 2027-02-01\n$/);
+  });
+
+  for (const blank of [undefined, "", "   "]) {
+    it(`clears the date when given ${JSON.stringify(blank)}, removing the field`, async () => {
+      const { app, file } = setup();
+      assert.equal(await setResolves(app as never, file, blank), true);
+      assert.ok(!("resolves" in app.fm(file.path)));
+      assert.match(app.body(file.path), / · resolve date cleared \(was 2027-01-31\)\n$/);
+      assert.equal(forecastForFile(app as never, file)!.resolves, undefined);
+    });
+  }
+
+  it("writes and logs nothing when the date is unchanged", async () => {
+    const { app, file } = setup();
+    const body = app.body(file.path);
+    assert.equal(await setResolves(app as never, file, "2027-01-31"), false);
+    assert.equal(app.body(file.path), body);
+    const none = setup({ resolves: undefined });
+    assert.equal(await setResolves(none.app as never, none.file, ""), false);
+    assert.equal(none.app.body(none.file.path), body);
+  });
+
+  it("compares against the normalised date, so a YAML Date object counts as the same day", async () => {
+    const { app, file } = setup({ resolves: new Date("2027-01-31T00:00:00Z") });
+    assert.equal(await setResolves(app as never, file, "2027-01-31"), false);
+  });
+
+  it("treats an unreadable stored date as no date", async () => {
+    const { app, file } = setup({ resolves: "someday" });
+    assert.equal(await setResolves(app as never, file, "2027-05-01"), true);
+    assert.match(app.body(file.path), / · resolve date set to 2027-05-01\n$/);
+  });
+
+  for (const bad of ["2027-02-30", "2027-13-01", "27-01-01", "2027/01/31", "soon", "2027-01-31T10:00"]) {
+    it(`rejects ${JSON.stringify(bad)} and changes nothing`, async () => {
+      const { app, file } = setup();
+      const body = app.body(file.path);
+      await assert.rejects(setResolves(app as never, file, bad), /isn't a date/);
+      assert.equal(app.fm(file.path).resolves, "2027-01-31");
+      assert.equal(app.body(file.path), body);
+    });
+  }
+
+  it("refuses a note that isn't a forecast", async () => {
+    const app = new FakeApp();
+    const file = app.add("F/note.md", { type: "idea" }, "hi\n");
+    await assert.rejects(setResolves(app as never, file, "2027-01-01"), /isn't a forecast/);
+    assert.ok(!("resolves" in app.fm(file.path)));
+  });
+
+  it("works for multiple-choice forecasts too", async () => {
+    const { app, file } = setup({ options: ["A", "B"], forecast: [0.6, 0.4] });
+    assert.equal(await setResolves(app as never, file, "2027-06-01"), true);
+    assert.equal(forecastForFile(app as never, file)!.resolves, "2027-06-01");
+  });
+});

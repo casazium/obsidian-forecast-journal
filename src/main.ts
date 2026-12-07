@@ -5,7 +5,7 @@ import { AttentionSettings, Observed } from "./journal/attention";
 import { AttentionBlock, CHANGED_EVENT, DashboardHost, ForecastDashboard, attentionItems } from "./journal/dashboard";
 import { ForecastChartBlock } from "./journal/forecast-chart";
 import { inlineEditorExtension, inlinePostProcessor, saveAllDrafts } from "./journal/inline";
-import { ImportModal, NewForecastModal, ResolveForecastModal, UpdateForecastModal } from "./journal/modals";
+import { ImportModal, NewForecastModal, ResolveDateModal, ResolveForecastModal, UpdateForecastModal } from "./journal/modals";
 import { exportCsv } from "./journal/export";
 import { checkAllResolutions } from "./journal/resolver";
 import { ScoringMode } from "./journal/scoring";
@@ -132,6 +132,11 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
     this.addCommand({
       id: "resolve-forecast", name: "Resolve this forecast",
       checkCallback: (checking) => this.withActiveForecast(checking, (file, f) => new ResolveForecastModal(this, file, f).open()),
+    });
+    this.addCommand({
+      id: "change-resolve-date", name: "Change this forecast's resolve date",
+      checkCallback: (checking) => this.withActiveForecast(checking, (file, f) =>
+        new ResolveDateModal(this, file, f, () => this.notifyChanged()).open()),
     });
     // Two commands rather than one toggle, so the palette says what will happen.
     for (const exclude of [true, false]) {

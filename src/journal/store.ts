@@ -5,6 +5,7 @@ import { HistoryPoint, formatPoint, parseHistory, stamp, synthesizeHistory } fro
 import { ImportSource, ImportedForecast } from "./importers";
 import { Forecast, MAX_OPTIONS, fmtPct, fromFrontmatter, nowStamp, today } from "./schema";
 import { specToString } from "./markets";
+import { isIsoDate } from "./inline-parse";
 
 export function listForecasts(app: App): Forecast[] {
   const out: Forecast[] = [];
@@ -295,6 +296,26 @@ export async function setExcluded(app: App, file: TFile, excluded: boolean) {
     else delete fm.exclude_from_stats;
   });
   await appendToSection(app, file, "## Log", logLine(excluded ? "excluded from stats" : "included in stats again"));
+}
+
+/**
+ * Change (or clear, with `undefined` or "") the date a forecast is expected to resolve, and log the change.
+ * Throws on anything that isn't a real YYYY-MM-DD date. Returns false, writing nothing, if the date is unchanged.
+ */
+export async function setResolves(app: App, file: TFile, date: string | undefined): Promise<boolean> {
+  const next = date?.trim() || undefined;
+  if (next !== undefined && !isIsoDate(next)) throw new Error(`"${next}" isn't a date. Use YYYY-MM-DD.`);
+  const before = forecastForFile(app, file);
+  if (!before) throw new Error("This note isn't a forecast.");
+  const prev = before.resolves;
+  if (prev === next) return false;
+  await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+    if (next) fm.resolves = next;
+    else delete fm.resolves;
+  });
+  const what = !next ? `resolve date cleared (was ${prev})` : prev ? `resolve date moved from ${prev} to ${next}` : `resolve date set to ${next}`;
+  await appendToSection(app, file, "## Log", logLine(what));
+  return true;
 }
 
 const SOURCE_NAME: Record<ImportSource, string> = { fatebook: "Fatebook", predictionbook: "PredictionBook" };

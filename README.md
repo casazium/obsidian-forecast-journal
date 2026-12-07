@@ -34,7 +34,9 @@ Requires Obsidian 1.8.7 or later. Desktop and mobile.
   and on updates. Forecasts made this way get `blind: true`, so you can compare them with the rest (it's
   a column in the CSV export too).
 - **Update this forecast**: new probability + what changed; re-reads the market so the pair stays simultaneous.
-  Appends to the note's `## Log`.
+  Appends to the note's `## Log`. It also has a *Resolves on* field, so you can move the date when you update.
+- **Change this forecast's resolve date**: move or clear the date without a new forecast, e.g. when the
+  question slips. Logged as "resolve date moved from … to …". You can also edit `resolves:` by hand.
 - **Resolve this forecast**: uses the market's result if it has settled; otherwise Yes / No / Void manually.
 - **Exclude this forecast from stats** / **Include this forecast in stats again**: for a question you
   later find was ambiguous, a test entry, or one you'd rather not count. Sets `exclude_from_stats: true`

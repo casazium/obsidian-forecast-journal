@@ -2,7 +2,7 @@ import { App, ButtonComponent, DropdownComponent, Modal, Notice, Setting, TFile,
 import { MarketSpec } from "../types";
 import { MarketInfo, checkResolution, describeMarket, lookup, parseMarketInput, savedMessage } from "./markets";
 import { Forecast, MAX_OPTIONS, evenSplit, fmtPct, parseMultiInput, parseProbability } from "./schema";
-import { createForecast, importForecasts, resolveForecast, resolveMulti, updateForecast, updateMulti } from "./store";
+import { createForecast, importForecasts, resolveForecast, resolveMulti, setResolves, updateForecast, updateMulti } from "./store";
 import { ImportError, ImportResult, describeImport, parseImport } from "./importers";
 
 export interface JournalHost {
@@ -263,11 +263,29 @@ export class NewForecastModal extends Modal {
   onClose() { this.contentEl.empty(); }
 }
 
+/** A "Resolves on" date input, filled with the current date; empty means no date. */
+function resolvesField(el: HTMLElement, current: string | undefined, onChange: (v: string) => void): HTMLInputElement {
+  let input!: HTMLInputElement;
+  new Setting(el).setName("Resolves on").setDesc("When you expect to know the answer. Clear it if you don't know.").then((s) => {
+    input = s.controlEl.createEl("input", { type: "date" });
+    input.value = current ?? "";
+    input.addEventListener("change", () => onChange(input.value));
+  });
+  return input;
+}
+
 export class UpdateForecastModal extends Modal {
   private pInput = "";
   private note = "";
+  private resolves: string;
 
-  constructor(private host: JournalHost, private file: TFile, private f: Forecast) { super(host.app); }
+  constructor(private host: JournalHost, private file: TFile, private f: Forecast) { super(host.app); this.resolves = f.resolves ?? ""; }
+
+  /** Saves a changed resolve date; returns false (after showing why) if it isn't a date. */
+  private async saveResolves(err: HTMLElement): Promise<boolean> {
+    try { await setResolves(this.app, this.file, this.resolves); return true; }
+    catch (e) { err.setText((e as Error).message); return false; }
+  }
 
   onOpen() {
     const { contentEl } = this;
@@ -288,6 +306,7 @@ export class UpdateForecastModal extends Modal {
       t.onChange((v) => (this.note = v));
       t.inputEl.addClass("fj-wide");
     });
+    resolvesField(contentEl, this.f.resolves, (v) => (this.resolves = v));
     const err = contentEl.createDiv({ cls: "fj-error" });
     new Setting(contentEl).addButton((b) => b.setButtonText("Save update").setCta().onClick(async () => {
       const p = parseProbability(this.pInput);
@@ -298,6 +317,7 @@ export class UpdateForecastModal extends Modal {
         try { marketP = (await lookup(this.f.market, this.host.kalshiBase())).p; }
         catch (e) { err.setText(`Couldn't read the market (${(e as Error).message}). Try again.`); b.setDisabled(false); return; }
       }
+      if (!(await this.saveResolves(err))) { b.setDisabled(false); return; }
       await updateForecast(this.app, this.file, p, marketP, this.note.trim() || undefined);
       new Notice(`Forecast updated to ${fmtPct(p)}`);
       this.close();
@@ -312,14 +332,47 @@ export class UpdateForecastModal extends Modal {
       t.onChange((v) => (this.note = v));
       t.inputEl.addClass("fj-wide");
     });
+    resolvesField(contentEl, this.f.resolves, (v) => (this.resolves = v));
     const err = contentEl.createDiv({ cls: "fj-error" });
     new Setting(contentEl).addButton((b) => b.setButtonText("Save update").setCta().onClick(async () => {
       const parsed = parseMultiInput(editor.rows);
       if (typeof parsed === "string") { err.setText(parsed); return; }
       b.setDisabled(true);
+      if (!(await this.saveResolves(err))) { b.setDisabled(false); return; }
       try {
         await updateMulti(this.app, this.file, parsed.probs, this.note.trim() || undefined);
         new Notice("Forecast updated");
+        this.close();
+      } catch (e) { err.setText((e as Error).message); b.setDisabled(false); }
+    }));
+  }
+
+  onClose() { this.contentEl.empty(); }
+}
+
+/** Change only the resolve date, without making a new forecast. */
+export class ResolveDateModal extends Modal {
+  private resolves: string;
+
+  constructor(host: JournalHost, private file: TFile, private f: Forecast, private onSaved?: () => void) {
+    super(host.app);
+    this.resolves = f.resolves ?? "";
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    this.setTitle("Change resolve date");
+    contentEl.addClass("fj-modal");
+    contentEl.createEl("p", { text: this.f.question, cls: "fj-q" });
+    const input = resolvesField(contentEl, this.f.resolves, (v) => (this.resolves = v));
+    window.setTimeout(() => input.focus(), 0);
+    const err = contentEl.createDiv({ cls: "fj-error" });
+    new Setting(contentEl).addButton((b) => b.setButtonText("Save").setCta().onClick(async () => {
+      b.setDisabled(true);
+      try {
+        const changed = await setResolves(this.app, this.file, this.resolves);
+        new Notice(!changed ? "Resolve date unchanged" : this.resolves ? `Resolves on ${this.resolves}` : "Resolve date cleared");
+        this.onSaved?.();
         this.close();
       } catch (e) { err.setText((e as Error).message); b.setDisabled(false); }
     }));
