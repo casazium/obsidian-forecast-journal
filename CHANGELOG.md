@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.14.0
+
+### New
+- **Practice by topic.** Both practice windows let you choose a topic: Politics, World affairs, Economy and
+  finance, Technology and AI, Crypto, Science, Sports or Culture, or any topic. The number and date window also
+  lets you choose numbers only or dates only. Your choices are remembered. Each answer records its question's
+  topics, the dashboard's Practice section adds a **By topic** table, and both practice CSV files gain a
+  `topics` column.
+
 ## 0.13.0
 
 ### New
