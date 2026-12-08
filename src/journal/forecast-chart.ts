@@ -1,6 +1,9 @@
 import { App, MarkdownRenderChild, TFile, debounce } from "obsidian";
 import { Observed } from "./attention";
-import { ChartFrame, ChartModel, ChartPoint, buildChartModel, chartFrame, pointAt, spreadLabels, timeTicks } from "./chart-model";
+import { BandStep, ChartFrame, ChartModel, ChartPoint, NumericChartModel, buildChartModel, buildNumericChartModel, chartFrame, pointAt, spreadLabels, timeTicks } from "./chart-model";
+import { fmtValue } from "./numeric";
+import { NumericForecast } from "./numeric-note";
+import { numericForFile, rangeText, resultText } from "./numeric-store";
 import { stamp } from "./history";
 import { Forecast, fmtPct } from "./schema";
 import { forecastForFile } from "./store";
@@ -57,7 +60,7 @@ function drawFrame(svg: SVGSVGElement, g: ChartFrame, m: ChartModel, x: (t: numb
  * Hover / keyboard: a crosshair that snaps to the nearest stop, and one tooltip (filled by `fill`) for
  * every series at that time.
  */
-function attachHover(svg: SVGSVGElement, wrap: HTMLElement, g: ChartFrame, m: ChartModel, x: (t: number) => number, stops: { t: number }[], fill: (tip: HTMLElement, i: number) => void) {
+function attachHover(svg: SVGSVGElement, wrap: HTMLElement, g: ChartFrame, m: { t0: number; t1: number }, x: (t: number) => number, stops: { t: number }[], fill: (tip: HTMLElement, i: number) => void) {
   const { W, L, T, PW, PH } = g;
   const tooltip = wrap.createDiv({ cls: "fj-tooltip" });
   const cross = svgEl("line", { x1: 0, x2: 0, y1: T, y2: T + PH, class: "fj-fc-cross" }, svg);
@@ -304,6 +307,13 @@ export class ForecastChartBlock extends MarkdownRenderChild {
     const el = this.containerEl;
     const file = this.target();
     const f: Forecast | null = forecastForFile(this.host.app, file);
+    const n = f ? null : numericForFile(this.host.app, file);
+    if (n) {
+      const model = buildNumericChartModel(n, Date.now());
+      if (model) drawNumericChart(el, model, n);
+      else { el.empty(); el.createDiv({ cls: "fj-muted", text: "◎ This forecast has no dated history to chart yet. It will after its next update." }); }
+      return;
+    }
     if (!f) {
       el.empty();
       el.createDiv({ cls: "fj-muted", text: file ? "◎ Not a forecast note, so there's nothing to chart." : "◎ Forecast chart: linked note not found." });
@@ -318,3 +328,133 @@ export class ForecastChartBlock extends MarkdownRenderChild {
     drawForecastChart(el, model);
   }
 }
+
+/** Steps of one value as an SVG path (as stepPath, for a band's edge or median). */
+const bandPath = (steps: BandStep[], key: keyof BandStep, x: (t: number) => number, y: (v: number) => number) =>
+  stepPath(steps.map((s) => ({ from: s.from, to: s.to, p: s[key] })), x, y);
+
+/**
+ * A number forecast over time: your median as a line inside your 50% and 80% ranges (shaded), the
+ * market's median and 80% range dashed, and the answer once known.
+ */
+export function drawNumericChart(el: HTMLElement, m: NumericChartModel, f: NumericForecast, compact = activeDocument.body.hasClass("is-phone")) {
+  el.empty();
+  el.addClass("fj-fc");
+  const base = chartFrame(compact);
+  const v = (x: number) => fmtValue(x, "", f.step);
+  // Room on the left for the longest value label.
+  const L = Math.max(base.L, 8 + 6.2 * Math.max(...m.yTicks.map((t) => v(t).length)));
+  const g: ChartFrame = { ...base, L, PW: base.W - L - base.R };
+  const { W, H, T, PW, PH } = g;
+  const hasMarket = m.market.length > 0;
+
+  const legend = el.createDiv({ cls: "fj-fc-legend" });
+  const key = (cls: string, name: string) => {
+    const item = legend.createSpan({ cls: "fj-fc-key" });
+    item.createSpan({ cls: `fj-fc-swatch ${cls}` });
+    item.createSpan({ text: name });
+  };
+  key("is-you", "Your median");
+  key("is-band", "Your 50% and 80% ranges");
+  if (hasMarket) key("is-market", "Market median and 80% (dashed)");
+  if (m.result) key("is-result", "Answer");
+  if (f.unit) legend.createSpan({ cls: "fj-muted fj-fc-note", text: `Values in ${f.unit}.` });
+
+  const wrap = el.createDiv({ cls: "fj-fc-plot" });
+  const x = (t: number) => L + ((t - m.t0) / (m.t1 - m.t0)) * PW;
+  const y = (val: number) => T + (1 - (Math.min(Math.max(val, m.y0), m.y1) - m.y0) / (m.y1 - m.y0)) * PH;
+  const svg = svgEl("svg", {
+    viewBox: `0 0 ${W} ${H}`, class: "fj-svg", role: "img", tabindex: 0,
+    "aria-label": `Your range for the answer${hasMarket ? " and the market's" : ""} over time, ${m.you.length} forecast${m.you.length === 1 ? "" : "s"}. Use the arrow keys to step through them; the table below has every value.`,
+  });
+  wrap.appendChild(svg);
+
+  for (const t of m.yTicks) {
+    svgEl("line", { x1: L, x2: L + PW, y1: y(t), y2: y(t), class: "fj-grid" }, svg);
+    svgEl("text", { x: L - 6, y: y(t) + 3.5, class: "fj-axis-label", "text-anchor": "end" }, svg).textContent = v(t);
+  }
+  timeTicks(m.t0, m.t1, g.maxTicks).forEach((tk, i) => {
+    const anchor = i === 0 && x(tk.t) - L < 20 ? "start" : "middle";
+    svgEl("text", { x: x(tk.t), y: H - 8, class: "fj-axis-label", "text-anchor": anchor }, svg).textContent = tk.label;
+  });
+  if (m.end.kind !== "now") {
+    svgEl("line", { x1: x(m.end.t), x2: x(m.end.t), y1: T - 2, y2: T + PH, class: "fj-fc-end" }, svg);
+    svgEl("text", { x: x(m.end.t), y: T - 6, class: "fj-axis-label", "text-anchor": "end" }, svg).textContent = m.end.kind === "void" ? "Voided" : "Resolved";
+  }
+
+  // Bands first, then the answer, the market's lines, and your median on top.
+  for (const s of m.you) {
+    svgEl("rect", { x: x(s.from), y: y(s.hi80), width: Math.max(0, x(s.to) - x(s.from)), height: Math.max(0, y(s.lo80) - y(s.hi80)), class: "fj-band is-80" }, svg);
+    svgEl("rect", { x: x(s.from), y: y(s.hi50), width: Math.max(0, x(s.to) - x(s.from)), height: Math.max(0, y(s.lo50) - y(s.hi50)), class: "fj-band is-50" }, svg);
+  }
+  if (m.result) {
+    const r = m.result;
+    if (r.lo !== undefined && r.hi !== undefined && r.lo === r.hi) {
+      svgEl("line", { x1: L, x2: L + PW, y1: y(r.lo), y2: y(r.lo), class: "fj-fc-result" }, svg);
+    } else {
+      const top = r.hi !== undefined ? y(r.hi) : T, bottom = r.lo !== undefined ? y(r.lo) : T + PH;
+      svgEl("rect", { x: L, y: top, width: PW, height: Math.max(1, bottom - top), class: "fj-fc-result-band" }, svg);
+    }
+  }
+  if (hasMarket) {
+    for (const k of ["lo80", "hi80"] as const) svgEl("path", { d: bandPath(m.market, k, x, y), class: "fj-fc-line is-market is-edge" }, svg);
+    svgEl("path", { d: bandPath(m.market, "mid", x, y), class: "fj-fc-line is-market is-dashed" }, svg);
+  }
+  svgEl("path", { d: bandPath(m.you, "mid", x, y), class: "fj-fc-line is-you" }, svg);
+  for (const s of m.you) svgEl("circle", { cx: x(s.from), cy: y(s.mid), r: 4, class: "fj-fc-dot is-you" }, svg);
+
+  const lastYou = m.you[m.you.length - 1].mid;
+  const labels: { text: string; cls: string; y: number }[] = [{ text: `You ${v(lastYou)}`, cls: "is-you", y: y(lastYou) }];
+  const lastMarket = m.market[m.market.length - 1];
+  if (lastMarket) labels.push({ text: `Market ${v(lastMarket.mid)}`, cls: "is-market", y: y(lastMarket.mid) });
+  const r = m.result;
+  if (r && (r.lo !== undefined || r.hi !== undefined)) {
+    const at = r.lo !== undefined && r.hi !== undefined ? (r.lo + r.hi) / 2 : (r.lo ?? r.hi)!;
+    labels.push({ text: `Answer ${r.lo === r.hi ? v(at) : r.lo === undefined ? `≤${v(r.hi!)}` : r.hi === undefined ? `≥${v(r.lo)}` : `${v(r.lo)}–${v(r.hi)}`}`, cls: "is-result", y: y(at) });
+  }
+  const ys = spreadLabels(labels.map((l) => l.y), 13, T + 4, T + PH);
+  labels.forEach((l, i) => {
+    svgEl("text", { x: L + PW + 8, y: ys[i] + 4, class: `fj-fc-label ${l.cls}` }, svg).textContent = l.text;
+  });
+
+  const qsAt = (i: number) => f.history.filter((h) => h.t > 0).sort((a, b) => a.t - b.t)[i]?.qs;
+  const marketAt = (t: number) => m.market.find((s) => s.from === t);
+  attachHover(svg, wrap, g, m, x, m.you.map((s) => ({ t: s.from })), (tip, i) => {
+    const s = m.you[i];
+    tip.createDiv({ cls: "fj-fc-tip-head", text: `${stamp(s.from)} · ${i === 0 ? "First forecast" : "Update"}` });
+    const row = (cls: string, text: string) => {
+      const rr = tip.createDiv({ cls: "fj-fc-tip-row" });
+      rr.createSpan({ cls: `fj-fc-swatch ${cls}` });
+      rr.createSpan({ text });
+    };
+    const qs = qsAt(i);
+    row("is-you", `You ${qs ? rangeText(qs, f.unit, f.step) : v(s.mid)}`);
+    const mk = marketAt(s.from);
+    if (hasMarket) row("is-market", mk ? `Market median ${fmtValue(mk.mid, f.unit, f.step)} · 80%: ${v(mk.lo80)} – ${v(mk.hi80)}` : "Market —");
+  });
+
+  const details = el.createEl("details", { cls: "fj-fc-table" });
+  details.createEl("summary", { text: "Table" });
+  const table = details.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
+  const hr = table.createEl("thead").createEl("tr");
+  for (const h of ["When", "You", ...(hasMarket ? ["Market median", "Market 80%"] : [])]) hr.createEl("th", { text: h });
+  const tb = table.createEl("tbody");
+  m.you.forEach((s, i) => {
+    const tr = tb.createEl("tr");
+    tr.createEl("td", { text: stamp(s.from), cls: "fj-num" });
+    const qs = qsAt(i);
+    tr.createEl("td", { text: qs ? rangeText(qs, f.unit, f.step) : v(s.mid), cls: "fj-num" });
+    if (hasMarket) {
+      const mk = marketAt(s.from);
+      tr.createEl("td", { text: mk ? fmtValue(mk.mid, f.unit, f.step) : "—", cls: "fj-num" });
+      tr.createEl("td", { text: mk ? `${v(mk.lo80)} – ${v(mk.hi80)}` : "—", cls: "fj-num" });
+    }
+  });
+  if (m.end.kind !== "now") {
+    const tr = tb.createEl("tr", { cls: "fj-muted" });
+    tr.createEl("td", { text: stamp(m.end.t), cls: "fj-num" });
+    tr.createEl("td", { text: m.end.kind === "void" ? "Voided" : `Resolved ${f.result ? resultTextFor(f) : ""}`.trim(), attr: { colspan: hasMarket ? "3" : "1" } });
+  }
+}
+
+const resultTextFor = (f: NumericForecast) => (f.result ? resultText(f.result, f.unit, f.step) : "");

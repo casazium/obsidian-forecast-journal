@@ -1,7 +1,10 @@
 import { TFile } from "obsidian";
-import { checkEvent, checkMarket } from "./markets";
+import { checkEvent, checkMarket, lookupRange } from "./markets";
 import { JournalHost } from "./modals";
 import { listForecasts, resolveForecast, resolveMulti } from "./store";
+import { marketCdf, rangeResolution } from "./numeric-markets";
+import { listNumeric, resolveNumeric, resultText } from "./numeric-store";
+import { marketInRange } from "./numeric-scoring";
 
 export interface ResolverHost extends JournalHost {
   /**
@@ -66,6 +69,27 @@ export function checkAllResolutions(host: ResolverHost): Promise<CheckReport> {
           } else if (!r.resolution && r.p !== undefined) {
             host.recordObserved(f.path, r.p);
           }
+        }
+      } catch (e) {
+        report.errors.push({ question: f.question, error: (e as Error).message });
+      }
+      await new Promise((res) => window.setTimeout(res, GAP_MS));
+    }
+    // Numeric forecasts: their market is a range event (see numeric-markets.ts).
+    for (const f of listNumeric(host.app).filter((x) => x.status === "open" && x.market)) {
+      report.checked++;
+      try {
+        const file = host.app.vault.getAbstractFileByPath(f.path);
+        const src = await lookupRange(f.market!, host.kalshiBase());
+        const r = rangeResolution(src, f.step);
+        if (r && file instanceof TFile) {
+          const result = "void" in r ? "void" : r;
+          await resolveNumeric(host.app, file, result, f.market!.provider);
+          report.resolved.push({ question: f.question, result: result === "void" ? "void" : resultText(result, f.unit, f.step), path: f.path });
+        } else if (!r) {
+          const c = marketCdf(src, f.step);
+          const inRange = typeof c === "string" ? undefined : marketInRange(f, c);
+          if (inRange !== undefined) host.recordObserved(f.path, inRange);
         }
       } catch (e) {
         report.errors.push({ question: f.question, error: (e as Error).message });

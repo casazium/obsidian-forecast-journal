@@ -62,6 +62,12 @@ export class FakeApp {
   };
 
   fileManager = {
+    renameFile: async (file: TFile, to: string) => {
+      if (this.files.has(to)) throw new Error("Destination file already exists");
+      this.files.set(to, this.read(file.path));
+      this.files.delete(file.path);
+      this.writes.push(`rename ${file.path} ${to}`);
+    },
     processFrontMatter: async (file: TFile, fn: (fm: Record<string, unknown>) => void) => {
       const text = this.read(file.path);
       const m = FM.exec(text);

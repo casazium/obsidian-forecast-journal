@@ -20,6 +20,8 @@ export interface KalshiMarket {
   strike_type?: string;
   floor_strike?: number;
   cap_strike?: number;
+  /** Once settled: the number the market settled on ("3.7", "-6000", "4.00"), for range markets. */
+  expiration_value?: string | number;
 }
 export interface KalshiMarketResponse {
   market?: KalshiMarket;

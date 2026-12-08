@@ -2,7 +2,7 @@ import { FakeApp } from "../helpers";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { load } from "js-yaml";
-import { BASE_FILE, ensureBase } from "../../src/journal/bases";
+import { BASE_FILE, ensureBase, recreateBase } from "../../src/journal/bases";
 
 type View = { type: string; name: string; filters?: { and: string[] }; order: string[]; sort?: { property: string; direction: string }[]; groupBy?: { property: string }; summaries?: Record<string, string> };
 type Base = { filters: { and: string[] }; formulas: Record<string, string>; properties: Record<string, { displayName: string }>; views: View[] };
@@ -43,6 +43,14 @@ describe("forecasts base", () => {
     for (const k of Object.keys(base.properties)) assert.match(k, /^(note|file|formula)\./, k);
   });
 
+  it("shows a number forecast's points and answer instead of calling it multiple choice", () => {
+    assert.match(base.formulas.you, /if\(kind == "number", quantiles\.join\(" \/ "\)/);
+    assert.match(base.formulas.answer, /if\(kind == "number", if\(result_value\.isType\("number"\)/);
+    assert.match(base.formulas.answer, /result_range\.join\(" – "\)\), result\)$/);
+    const resolved = base.views.find((v) => v.name === "Resolved")!;
+    assert.equal(resolved.order[1], "formula.answer");
+  });
+
   it("scores yes/no forecasts only (multiple choice results aren't yes or no)", () => {
     assert.match(base.formulas.outcome, /result == "yes", 1, if\(result == "no", 0/);
     assert.match(base.formulas.your_brier, /forecast\.isType\("number"\)/);
@@ -78,5 +86,30 @@ describe("ensureBase", () => {
     const app = new FakeApp();
     app.folders.add("F/Forecasts.base");
     await assert.rejects(ensureBase(app as never, "F"), /isn't a file/);
+  });
+});
+
+describe("recreateBase", () => {
+  it("keeps your old base beside the new one", async () => {
+    const app = new FakeApp();
+    app.folders.add("F");
+    app.files.set("F/Forecasts.base", "views: []\n");
+    const r = await recreateBase(app as never, "F");
+    assert.equal(r.kept, "F/Forecasts (old).base");
+    assert.equal(app.files.get("F/Forecasts (old).base"), "views: []\n");
+    assert.equal(app.files.get("F/Forecasts.base"), BASE_FILE);
+    app.files.set("F/Forecasts.base", "mine\n");
+    const again = await recreateBase(app as never, "F");
+    assert.equal(again.kept, "F/Forecasts (old 2).base");
+    assert.equal(app.files.get("F/Forecasts (old 2).base"), "mine\n");
+  });
+
+  it("just creates one when there's none, and refuses a folder in the way", async () => {
+    const app = new FakeApp();
+    const r = await recreateBase(app as never, "G");
+    assert.equal(r.kept, undefined);
+    assert.equal(r.file.path, "G/Forecasts.base");
+    app.folders.add("H/Forecasts.base");
+    await assert.rejects(recreateBase(app as never, "H"), /isn't a file/);
   });
 });

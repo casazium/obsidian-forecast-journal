@@ -1,10 +1,15 @@
 import { Forecast, fmtPct } from "./schema";
 import { biggestMove } from "./events";
 import { ownPoints } from "./scoring";
+import { NumericForecast } from "./numeric-note";
+import { marketInRange } from "./numeric-scoring";
 
 /** Latest market price seen by a background check, per forecast path. */
 export interface Observed {
-  /** Yes/no: the market price. Multiple choice: the largest of `ps`. */
+  /**
+   * Yes/no: the market price. Multiple choice: the largest of `ps`. Number: the market's chance that the
+   * answer lands in your 80% range.
+   */
   p: number;
   /** Multiple choice: the market's probability for each option. */
   ps?: number[];
@@ -28,6 +33,11 @@ export interface Reason {
 
 export interface AttentionItem {
   f: Forecast;
+  reasons: Reason[];
+}
+
+export interface NumericAttentionItem {
+  f: NumericForecast;
   reasons: Reason[];
 }
 
@@ -57,12 +67,7 @@ export function needsAttention(
     const snoozedUntil = snoozed[f.path];
     const quiet = !!snoozedUntil && snoozedUntil > today;
 
-    if (f.resolves && f.resolves < today) {
-      reasons.push({ kind: "overdue", text: `Past its resolve date (${f.resolves}): resolve it, or move the date` });
-    } else if (!quiet && f.resolves && daysBetween(today, f.resolves) <= s.dueSoonDays) {
-      const d = daysBetween(today, f.resolves);
-      reasons.push({ kind: "due-soon", text: d === 0 ? "Resolves today" : `Resolves in ${plural(d, "day")}` });
-    }
+    dateReasons(reasons, f.resolves, today, quiet, s);
 
     if (!quiet) {
       const last = f.history[f.history.length - 1];
@@ -87,18 +92,79 @@ export function needsAttention(
       }
       // When you last forecast: linking it to a market later isn't an update.
       const own = ownPoints(f);
-      const mine = own[own.length - 1];
-      if (mine && mine.t > 0) {
-        const age = Math.floor((now.getTime() - mine.t) / DAY);
-        if (age >= s.staleDays) reasons.push({ kind: "stale", text: `Not updated in ${plural(age, "day")}` });
-      }
+      staleReason(reasons, own[own.length - 1]?.t, now, s);
     }
 
-    if (reasons.length) {
-      reasons.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
-      items.push({ f, reasons });
-    }
+    if (reasons.length) items.push({ f, reasons: sortReasons(reasons) });
   }
-  const rank = (it: AttentionItem) => ORDER.indexOf(it.reasons[0].kind);
+  return sortItems(items);
+}
+
+function dateReasons(reasons: Reason[], resolves: string | undefined, today: string, quiet: boolean, s: AttentionSettings) {
+  if (resolves && resolves < today) {
+    reasons.push({ kind: "overdue", text: `Past its resolve date (${resolves}): resolve it, or move the date` });
+  } else if (!quiet && resolves && daysBetween(today, resolves) <= s.dueSoonDays) {
+    const d = daysBetween(today, resolves);
+    reasons.push({ kind: "due-soon", text: d === 0 ? "Resolves today" : `Resolves in ${plural(d, "day")}` });
+  }
+}
+
+function staleReason(reasons: Reason[], t: number | undefined, now: Date, s: AttentionSettings) {
+  if (t === undefined || t <= 0) return;
+  const age = Math.floor((now.getTime() - t) / DAY);
+  if (age >= s.staleDays) reasons.push({ kind: "stale", text: `Not updated in ${plural(age, "day")}` });
+}
+
+const sortReasons = (rs: Reason[]) => rs.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
+
+function sortItems<T extends { f: { resolves?: string }; reasons: Reason[] }>(items: T[]): T[] {
+  const rank = (it: T) => ORDER.indexOf(it.reasons[0].kind);
   return items.sort((a, b) => rank(a) - rank(b) || (a.f.resolves ?? "9999").localeCompare(b.f.resolves ?? "9999"));
+}
+
+/**
+ * The same for numeric forecasts. The market has moved when its chance that the answer lands in your
+ * 80% range has changed by `driftPoints` or more since your last forecast (`observed[path].p` holds
+ * that chance, as the background check last saw it).
+ */
+export function numericAttention(
+  forecasts: NumericForecast[],
+  observed: Record<string, Observed>,
+  snoozed: Record<string, string>,
+  s: AttentionSettings,
+  now: Date = new Date(),
+): NumericAttentionItem[] {
+  const today = ymd(now);
+  const items: NumericAttentionItem[] = [];
+  for (const f of forecasts) {
+    if (f.status !== "open") continue;
+    const reasons: Reason[] = [];
+    const snoozedUntil = snoozed[f.path];
+    const quiet = !!snoozedUntil && snoozedUntil > today;
+    dateReasons(reasons, f.resolves, today, quiet, s);
+    if (!quiet) {
+      const last = f.history[f.history.length - 1];
+      const obs = observed[f.path];
+      const before = last.mkt ? marketInRange(f, last.mkt, last.qs) : undefined;
+      if (obs && before !== undefined && obs.at > last.t) {
+        const moved = Math.round((obs.p - before) * 100);
+        if (Math.abs(moved) >= s.driftPoints) {
+          reasons.push({
+            kind: "drift",
+            text: `Market moved: its chance the answer lands in your 80% range went ${moved > 0 ? "up" : "down"} ${Math.abs(moved)} pts since your last forecast (${fmtPct(before)} → ${fmtPct(obs.p)})`,
+          });
+        }
+      }
+      staleReason(reasons, last.t, now, s);
+    }
+    if (reasons.length) items.push({ f, reasons: sortReasons(reasons) });
+  }
+  return sortItems(items);
+}
+
+export type AnyAttentionItem = AttentionItem | NumericAttentionItem;
+
+/** Yes/no, multiple-choice and number reminders as one list, most pressing first. */
+export function mergeAttention(a: AttentionItem[], b: NumericAttentionItem[]): AnyAttentionItem[] {
+  return sortItems<AnyAttentionItem>([...a, ...b]);
 }

@@ -5,6 +5,7 @@ import { MAX_PICKED, MarketEvent, OTHER, answerChoices, carryOver, defaultPicks,
 import { Forecast, MAX_OPTIONS, evenSplit, fmtPct, oddsHint, parseForecastInput, parseMultiInput } from "./schema";
 import { createForecast, importForecasts, resolveForecast, resolveMulti, setResolves, updateForecast, updateMulti } from "./store";
 import { ImportError, ImportResult, describeImport, parseImport } from "./importers";
+import { NumericForecastModal } from "./numeric-modal";
 
 export interface JournalHost {
   app: App;
@@ -110,8 +111,14 @@ export class NewForecastModal extends Modal {
     // Yes/no settings are hidden for multiple choice and the options editor shown instead.
     const binaryEls: HTMLElement[] = [];
     let multiEl!: HTMLElement;
-    new Setting(contentEl).setName("Kind").setDesc("Multiple choice: one answer out of several. Link it to a Kalshi or Polymarket event to be scored against the market.")
-      .addDropdown((d) => d.addOption("binary", "Yes / no").addOption("multi", "Multiple choice").setValue("binary").onChange((v) => {
+    new Setting(contentEl).setName("Kind").setDesc("Multiple choice: one answer out of several. Number: your range for a value. Link either to a Kalshi or Polymarket event to be scored against the market.")
+      .addDropdown((d) => d.addOption("binary", "Yes / no").addOption("multi", "Multiple choice").addOption("number", "Number").setValue("binary").onChange((v) => {
+        if (v === "number") {
+          // Its own window: carry over what's been typed.
+          this.close();
+          new NumericForecastModal(this.host, { question: this.question, market: this.marketInput }).open();
+          return;
+        }
         this.multi = v === "multi";
         for (const e of binaryEls) e.toggle(!this.multi);
         this.outcomeSetting.settingEl.toggle(!this.multi && !!this.info?.outcomes && this.info.outcomes.length > 1);
@@ -406,7 +413,7 @@ export function probabilitySetting(el: HTMLElement, name: string, desc: string, 
 }
 
 /** A "Resolves on" date input, filled with the current date; empty means no date. */
-function resolvesField(el: HTMLElement, current: string | undefined, onChange: (v: string) => void): HTMLInputElement {
+export function resolvesField(el: HTMLElement, current: string | undefined, onChange: (v: string) => void): HTMLInputElement {
   let input!: HTMLInputElement;
   new Setting(el).setName("Resolves on").setDesc("When you expect to know the answer. Clear it if you don't know.").then((s) => {
     input = s.controlEl.createEl("input", { type: "date" });
@@ -499,7 +506,7 @@ export class UpdateForecastModal extends Modal {
 export class ResolveDateModal extends Modal {
   private resolves: string;
 
-  constructor(host: JournalHost, private file: TFile, private f: Forecast, private onSaved?: () => void) {
+  constructor(host: JournalHost, private file: TFile, private f: { question: string; resolves?: string }, private onSaved?: () => void) {
     super(host.app);
     this.resolves = f.resolves ?? "";
   }

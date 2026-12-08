@@ -8,6 +8,7 @@ import { linkProblem } from "./link";
 import { roundToOne } from "./events";
 import { specToString } from "./markets";
 import { isIsoDate } from "./inline-parse";
+import { numericFromFrontmatter } from "./numeric-note";
 
 export function listForecasts(app: App): Forecast[] {
   const out: Forecast[] = [];
@@ -31,7 +32,7 @@ const round = (p: number) => Math.round(p * 10000) / 10000;
  * (Obsidian hides dotfiles), no trailing dots or spaces (Windows drops them, so the path wouldn't match),
  * at most 80 characters, never splitting an emoji.
  */
-function sanitizeName(q: string): string {
+export function sanitizeName(q: string): string {
   const clean = (s: string) => s.replace(/\s+/g, " ").replace(/^[\s.]+|[\s.]+$/g, "");
   let s = clean(q.replace(/[\\/:*?"<>|#^[\]]/g, ""));
   const chars = Array.from(s);
@@ -39,7 +40,7 @@ function sanitizeName(q: string): string {
   return s || "Forecast";
 }
 
-async function uniquePath(app: App, folder: string, name: string): Promise<string> {
+export async function uniquePath(app: App, folder: string, name: string): Promise<string> {
   const dir = normalizePath(folder);
   if (dir && !app.vault.getAbstractFileByPath(dir)) await app.vault.createFolder(dir);
   for (let i = 1; ; i++) {
@@ -204,7 +205,7 @@ function marketBlock(m: MarketSpec): string[] {
 export const eolOf = (text: string): string => (text.includes("\r\n") ? "\r\n" : "\n");
 
 /** Insert a line at the end of the "## Log" section (creating it if missing). */
-async function appendToSection(app: App, file: TFile, heading: string, line: string) {
+export async function appendToSection(app: App, file: TFile, heading: string, line: string) {
   await app.vault.process(file, (text) => {
     const eol = eolOf(text);
     const lines = text.split(/\r?\n/);
@@ -272,17 +273,17 @@ export async function resolveForecast(app: App, file: TFile, result: "yes" | "no
   await appendReview(app, file, lines);
 }
 
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+export const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 /** The review line for a forecast linked to its market after it was made: both of you over the same time. */
 function sinceLink(tw: TimeWeighted): string {
   return `- Against the market since it was linked on ${stamp(tw.marketFrom!).slice(0, 10)}: you ${tw.youVsMarket!.toFixed(3)} · market ${tw.market!.toFixed(3)}.${verdict(tw.youVsMarket!, tw.market)}`;
 }
 
-const verdict = (a: number, b?: number) => (b === undefined ? "" : a < b ? " You beat the market." : a > b ? " The market beat you." : " Tie with the market.");
+export const verdict = (a: number, b?: number) => (b === undefined ? "" : a < b ? " You beat the market." : a > b ? " The market beat you." : " Tie with the market.");
 
 /** Adds the `## Review` section (once: never a second one). */
-async function appendReview(app: App, file: TFile, lines: string[]) {
+export async function appendReview(app: App, file: TFile, lines: string[]) {
   lines.push("- What did I get right?", "- What did I miss?");
   await app.vault.process(file, (text) => {
     if (/^## Review\s*$/m.test(text)) return text;
@@ -360,7 +361,8 @@ export async function setExcluded(app: App, file: TFile, excluded: boolean) {
 export async function setResolves(app: App, file: TFile, date: string | undefined): Promise<boolean> {
   const next = date?.trim() || undefined;
   if (next !== undefined && !isIsoDate(next)) throw new Error(`"${next}" isn't a date. Use YYYY-MM-DD.`);
-  const before = forecastForFile(app, file);
+  const cache = app.metadataCache.getFileCache(file)?.frontmatter;
+  const before = forecastForFile(app, file) ?? numericFromFrontmatter(file.path, file.basename, cache);
   if (!before) throw new Error("This note isn't a forecast.");
   const prev = before.resolves;
   if (prev === next) return false;

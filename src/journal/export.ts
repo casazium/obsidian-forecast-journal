@@ -4,6 +4,10 @@ import { specToString } from "./markets";
 import { Forecast, outcomeText, today } from "./schema";
 import { ScoringMode, ownPoints, scoreOne } from "./scoring";
 import { toCsv } from "./csv";
+import { NumericForecast } from "./numeric-note";
+import { scoreNumeric } from "./numeric-scoring";
+import { marketMedian } from "./numeric-store";
+import { clean } from "./numeric";
 
 /** Probabilities in the CSV are fractions (0.35), rounded to 4 places; scores to 4 places. */
 const p4 = (x: number | undefined) => (x === undefined ? undefined : Math.round(x * 10000) / 10000);
@@ -52,14 +56,65 @@ export function historyTable(all: Forecast[]): (string | number | undefined)[][]
   return [[...HISTORY_COLUMNS], ...rows];
 }
 
-/** Writes both tables next to the dashboard (overwriting today's export if run twice). Returns the paths. */
-export async function exportCsv(app: App, folder: string, all: Forecast[], mode: ScoringMode): Promise<string[]> {
+export const NUMERIC_COLUMNS = [
+  "question", "file", "topic", "market", "status", "unit", "step", "min", "max", "levels", "quantiles", "quantiles_initial",
+  "created", "resolves", "resolved", "result_value", "result_low", "result_high", "updates", "in_80", "in_50", "pit",
+  "your_rps", "market_rps", "excluded", "blind",
+] as const;
+
+export const NUMERIC_HISTORY_COLUMNS = ["question", "file", "time", "quantiles", "market_median"] as const;
+
+const nums = (xs: number[] | undefined) => xs?.map((x) => clean(x)).join("; ");
+
+/**
+ * One row per number forecast. `levels` are the probabilities of your points ("0.1; 0.5; 0.9"), `quantiles`
+ * the points at them. `in_80` / `in_50` say whether the answer was inside your 80% and 50% ranges (1 / 0, or
+ * the share of the time in the time-weighted mode), `pit` where it fell in your latest forecast (0–1), and
+ * `your_rps` / `market_rps` the ranked probability scores against the market.
+ */
+export function numericTable(all: NumericForecast[], mode: ScoringMode): (string | number | undefined)[][] {
+  const rows = [...all].sort((a, b) => (a.created ?? "").localeCompare(b.created ?? "") || a.path.localeCompare(b.path)).map((f) => {
+    const s = scoreNumeric(f, mode);
+    const r = f.result;
+    return [
+      f.question, f.path, f.topic, f.market ? specToString(f.market) : undefined, f.status, f.unit || undefined, f.step, f.min, f.max,
+      nums(f.levels), nums(f.qs), nums(f.qsInitial), f.created, f.resolves, f.resolvedOn,
+      r && "value" in r ? r.value : undefined, r && !("value" in r) ? r.lo : undefined, r && !("value" in r) ? r.hi : undefined,
+      f.history.filter((h) => h.t > 0).length, p4(s?.in80), p4(s?.in50), p4(s?.pit), p4(s?.you), p4(s?.market),
+      f.excluded ? "yes" : "", f.blind ? "yes" : "",
+    ];
+  });
+  return [[...NUMERIC_COLUMNS], ...rows];
+}
+
+/** One row per committed number forecast, with the market's median at that moment when it had a reading. */
+export function numericHistoryTable(all: NumericForecast[]): (string | number | undefined)[][] {
+  const rows: (string | number | undefined)[][] = [];
+  for (const f of [...all].sort((a, b) => a.path.localeCompare(b.path))) {
+    for (const h of f.history) {
+      if (h.t <= 0) continue;
+      const med = marketMedian(h.mkt);
+      rows.push([f.question, f.path, stamp(h.t), nums(h.qs), med !== undefined ? clean(med) : undefined]);
+    }
+  }
+  return [[...NUMERIC_HISTORY_COLUMNS], ...rows];
+}
+
+/**
+ * Writes the tables next to the dashboard (overwriting today's export if run twice): forecasts and their
+ * history, plus two for number forecasts when there are any. Returns the paths.
+ */
+export async function exportCsv(app: App, folder: string, all: Forecast[], mode: ScoringMode, numeric: NumericForecast[] = []): Promise<string[]> {
   const dir = normalizePath(folder);
   if (dir && !app.vault.getAbstractFileByPath(dir)) await app.vault.createFolder(dir);
   const base = `${dir ? `${dir}/` : ""}Forecast export ${today()}`;
   const out: [string, string][] = [
     [normalizePath(`${base}.csv`), toCsv(forecastTable(all, mode))],
     [normalizePath(`${base} history.csv`), toCsv(historyTable(all))],
+    ...(numeric.length ? [
+      [normalizePath(`${base} numbers.csv`), toCsv(numericTable(numeric, mode))],
+      [normalizePath(`${base} numbers history.csv`), toCsv(numericHistoryTable(numeric))],
+    ] as [string, string][] : []),
   ];
   for (const [path, text] of out) {
     const existing = app.vault.getAbstractFileByPath(path);

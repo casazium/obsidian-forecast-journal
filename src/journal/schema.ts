@@ -244,6 +244,8 @@ const isMultiFm = (fm: Record<string, unknown>) => fm.options !== undefined && f
 /** Build a Forecast from frontmatter, or null if this note isn't a (valid) forecast. */
 export function fromFrontmatter(path: string, basename: string, fm: Record<string, unknown> | undefined): Forecast | null {
   if (!fm || (str(fm.type) ?? "").toLowerCase() !== "forecast") return null;
+  // Numeric forecasts (`kind: number`) are their own type: see numeric-note.ts.
+  if (typeof fm.kind === "string" && fm.kind.trim().toLowerCase() === "number") return null;
   if (isMultiFm(fm)) return multiFromFrontmatter(path, basename, fm);
   const forecast = prob(fm.forecast);
   if (forecast === undefined) return null;
@@ -414,6 +416,6 @@ export function nowStamp(): string {
   return `${today()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-export function isDue(f: Forecast, on = today()): boolean {
+export function isDue(f: { status: string; resolves?: string }, on = today()): boolean {
   return f.status === "open" && !!f.resolves && f.resolves <= on;
 }

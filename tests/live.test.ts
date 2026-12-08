@@ -4,7 +4,8 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { checkMarket, checkResolution, lookup, lookupEvent } from "../src/journal/markets";
+import { checkMarket, checkResolution, lookup, lookupEvent, lookupRange } from "../src/journal/markets";
+import { liveEdges, marketCdf, marketQuantile, rangeResolution } from "../src/journal/numeric-markets";
 import { eventProblem, eventResolution } from "../src/journal/events";
 import { eventLinkProblem, mappingChoices, mappingProblem, marketProblem, suggestMapping } from "../src/journal/link";
 import { detectKind } from "../src/detect";
@@ -258,5 +259,51 @@ describe("live market APIs", { timeout: 120_000 }, () => {
     });
     console.log("   stream: books for", books.size, "of", tokens.length, "tokens");
     eq("a book for every token", books.size, tokens.length);
+  });
+  it("range events behind number forecasts: distribution, steps and settlement", async () => {
+    console.log("— live: range events (number forecasts)");
+    // Settled Kalshi events resolve to the value Kalshi reports.
+    const fed = await lookupRange({ provider: "kalshi", id: "KXFED-26OCT" }, KB);
+    eq("KXFED step", fed.step, 0.25);
+    eq("KXFED settled value", rangeResolution(fed, fed.step), { value: 4 });
+    const cpi = await lookupRange({ provider: "kalshi", id: "KXCPIYOY-26SEP" }, KB);
+    eq("KXCPIYOY step and unit", [cpi.step, cpi.unit], [0.1, "%"]);
+    eq("KXCPIYOY settled value", rangeResolution(cpi, cpi.step), { value: 3.7 });
+
+    // An open daily-high event: brackets that tile, a monotone CDF, a median inside it.
+    const open = await (await fetch(`${KB}/events?series_ticker=KXHIGHNY&status=open&limit=5`)).json();
+    const ticker = open.events?.[0]?.event_ticker as string | undefined;
+    assert.ok(ticker, "an open KXHIGHNY event");
+    const ny = await lookupRange({ provider: "kalshi", id: ticker }, KB);
+    console.log("   kalshi:", ny.title, ny.kind, "step", ny.step, "unit", ny.unit, ny.markets.length, "markets");
+    eq("KXHIGHNY brackets", [ny.kind, ny.step], ["brackets", 1]);
+    const c = marketCdf(ny, ny.step);
+    assert.ok(typeof c !== "string", `KXHIGHNY CDF: ${c}`);
+    if (typeof c !== "string") {
+      eq("CDF increasing", c.cum.every((x, i) => x >= 0 && x <= 1 && (i === 0 || x >= c.cum[i - 1])), true);
+      const med = marketQuantile(c, 0.5);
+      console.log("   median", med, "live edges", liveEdges(c).edges.length);
+      eq("median inside the edges", med >= c.edges[0] - 5 && med <= c.edges[c.edges.length - 1] + 5, true);
+    }
+    eq("open event unresolved", rangeResolution(ny, ny.step), null);
+
+    // Not a number: a yes/no market's event, and Manifold.
+    await assert.rejects(lookupRange({ provider: "manifold", id: "x" }, KB), /Manifold/);
+
+    // Polymarket: most active negRisk events of numbers read as one; at least one must.
+    const evs = await (await fetch("https://gamma-api.polymarket.com/events?closed=false&active=true&order=volume24hr&ascending=false&limit=100")).json();
+    let read = 0, tried = 0;
+    for (const e of evs) {
+      if (!e.negRisk || !/(price|temperature|high|°|%|how many|inflation|GDP|rate)/i.test(e.title)) continue;
+      tried++;
+      try {
+        const src = await lookupRange({ provider: "polymarket", id: e.slug }, KB);
+        const pc = marketCdf(src, src.step);
+        if (typeof pc !== "string") { read++; if (read === 1) console.log("   polymarket:", src.title, src.kind, "step", src.step, "unit", src.unit); }
+      } catch { /* refused: not a range event */ }
+      if (read >= 2 || tried >= 25) break;
+    }
+    console.log(`   polymarket: read ${read} of ${tried} candidate events`);
+    assert.ok(read >= 1, "at least one Polymarket range event reads as a distribution");
   });
 });

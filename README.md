@@ -116,6 +116,72 @@ scores `½(1 − 1/n)`. The log score is `−ln(probability you gave the winner)
 the Brier breakdown each option counts as its own yes/no forecast (you said 30% for Bob; did Bob win?).
 The chart draws one line per option.
 
+### Number forecasts
+
+For questions whose answer is a number ("CPI inflation for November?", "High in New York on Friday?"), set
+**Kind** to *Number* in **New forecast** (or press *New number forecast* on the dashboard). Instead of one
+probability you give a range: your **10% point** (a 1 in 10 chance the answer is below it), your **median**
+(as likely above as below) and your **90% point**, so 8 times in 10 the answer should land between the two
+outer points. Turn on *Add 25% and 75% points* for a lopsided forecast. Also set:
+- **Unit**, shown with the numbers (`%`, `°F`, `$`, `jobs`).
+- **Step**: what answers are reported to (0.1 for one decimal, 1 for whole numbers, 0 if any value is
+  possible). Your points may be equal only with a step ("exactly 2 cuts").
+- **Lowest / highest possible** (optional), e.g. 0 for a count.
+
+As you type, a table shows your chance for each stretch between your points, and the market's beside it.
+
+**Linking a range event.** A Kalshi or Polymarket event that splits the answer into ranges ("3.6% to
+3.7%", "66–67°") or thresholds ("above 3.5%") can back a number forecast. *Look up* fills the question,
+unit, step, floor and resolve date from it, and *Start from the market's numbers* puts the market's 10%,
+median and 90% in your fields to adjust. Blind mode hides the market's numbers until you save.
+- The market's distribution is read from its prices: ranges are scaled to add up to 100% (an event whose
+  prices add up to less than 80% or more than 120% is refused), and threshold ladders are smoothed so a
+  higher threshold never has a higher chance. Each history point stores the market's chance of being at or
+  below each of its edges.
+- **Update** re-reads the market, and the "market moved" reminder fires when the market's chance that the
+  answer lands in your 80% range moves by your threshold.
+- **Resolution** is automatic: a Kalshi event's settled value, or the one range that settled YES (or, for
+  thresholds, the range the settled ones pin it to). By hand, **Resolve** takes a number or a range
+  (`66-67`, `under 38000`, `4.4 or more`).
+- Refused: Manifold, Polymarket events that aren't ranges of one number, and Kalshi events where more than one
+  range can win.
+
+In the note:
+```yaml
+type: forecast
+kind: number
+question: CPI YoY for November 2026?
+market: kalshi:KXCPIYOY-26NOV            # optional
+value_unit: "%"
+value_step: 0.1
+value_min: 0                             # optional, as is value_max
+quantiles: [3.4, 3.75, 4.1]              # your 10% / 50% / 90% points (or five: 10/25/50/75/90)
+quantiles_initial: [3.3, 3.7, 4.2]
+status: open                             # open | resolved | void
+result_value: 3.7                        # once known, or result_range: [66, 67] (either end may be empty)
+history:
+  - "2026-12-07 17:39 · q 3.4 / 3.75 / 4.1 · mkt 3.55:12% 3.65:38% 3.75:70% 3.85:91%"
+```
+Number notes have no `forecast` or `result` field, so older versions of the plugin (and anything reading
+`forecast`) skip them.
+
+**Scoring.** Number forecasts are scored on their own, in the dashboard's *Number forecasts* section, and
+don't change your Brier score, calibration, topics or horizons. Between your points the forecast is read
+as straight lines; beyond the outer points the chance tails off smoothly (stopping at the lowest and highest
+possible values).
+- **Your ranges**: how often your 80% and 50% ranges held the answer, with a 95% plausible range. Well-sized
+  ranges hold it about 80% and 50% of the time; much less means they're too narrow. A chart shows where
+  answers fell within your forecasts, in fifths: tall outer bars mean too narrow, a tall middle too wide.
+  Late forecasts are left out, as for yes/no.
+- **You vs the market**: the ranked probability score (RPS), the mean of `(F(e) − [answer ≤ e])²` over the
+  market's own range edges where it was between 1% and 99%, for you and for the market. Lower is better;
+  time-weighted like Brier.
+- The `## Review` on resolution says where the answer fell in your forecast and both scores.
+
+The chart draws your median with your 50% and 80% ranges shaded, the market's median and 80% range dashed,
+and the answer once known. Number forecasts aren't available as inline `fc` forecasts, and can't be linked
+to a market later.
+
 ### Linking a forecast later
 
 A forecast made without a market can be linked to one afterwards with **Link this forecast to a market**
@@ -195,8 +261,12 @@ linking it inside the block:
 edits) and opens it: an [Obsidian Bases](https://help.obsidian.md/bases) table of every forecast note,
 with views for **Open** (by resolve date), **Due** (open and past their date), **Resolved** (with your and
 the market's Brier and their averages) and **By topic**. Bases can't read the history, so its Brier columns
-score your last forecast only; the dashboard has the time-weighted scores. Multiple-choice forecasts are
-listed but not scored there. Needs Obsidian 1.10.3 or later (the command doesn't appear before that).
+score your last forecast only; the dashboard has the time-weighted scores. Multiple-choice and number
+forecasts are listed but not scored there. Needs Obsidian 1.10.3 or later (the command doesn't appear
+before that).
+
+Updates to the plugin never change a base you already have. **Recreate forecasts base** writes the current
+one (with number forecasts' ranges and answers in its columns) and keeps yours as `Forecasts (old).base`.
 
 ### Practice
 **Practice: forecast a resolved question** shows a popular yes/no question that has already resolved on
@@ -244,6 +314,9 @@ startup a notice summarises the list; click it to open the dashboard. All thresh
     dates, your latest and first probability, the market's, number of updates, your and the market's
     Brier and log scores (per the scoring mode; blank until resolved) and whether it's excluded.
   - `Forecast export YYYY-MM-DD history.csv`: one row per committed forecast (time, you, market).
+  - With number forecasts, two more: `… numbers.csv` (unit, step, bounds, your points, the answer, whether
+    it was in your 80% and 50% ranges, where it fell, your and the market's RPS) and `… numbers history.csv`
+    (each committed set of points, with the market's median then). Points are separated by `; `.
 
   Probabilities are fractions (0.35). Text that a spreadsheet would run as a formula (starting with
   `=`, `+`, `-` or `@`) gets a leading `'`.
@@ -340,10 +413,10 @@ harder than Brier, and is shown against the market's when both were scored.
 ## Network use (disclosure)
 - **Kalshi**: `GET {base}/markets/{ticker}` (public REST). Live embeds poll every 30s (configurable). A
   kalshi.com page link ends in an event ticker: looking it up also reads `GET {base}/events/{ticker}`, which
-  multiple-choice forecasts linked to an event also use for lookup, updates and resolution, and event cards
-  poll for their answers' prices.
+  multiple-choice and number forecasts linked to an event also use for lookup, updates and resolution, and
+  event cards poll for their answers' prices.
 - **Polymarket**: `gamma-api.polymarket.com` (market lookup; resolution via `?slug=…&closed=true`, which is
-  not CDN-cached), `gamma-api.polymarket.com/events/slug/{slug}` (events behind multiple-choice forecasts,
+  not CDN-cached), `gamma-api.polymarket.com/events/slug/{slug}` (events behind multiple-choice and number forecasts,
   and event cards, every 5 minutes while on screen),
   `clob.polymarket.com/midpoint` (current price at forecast time), and the public WebSocket
   `wss://ws-subscriptions-clob.polymarket.com/ws/market` for live embeds.
@@ -369,7 +442,10 @@ harder than Brier, and is shown against the market's when both were scored.
   (per-forecast chart), `attention.ts` (reminder rules), `markets.ts`
   (lookup / snapshot / resolution), `events.ts` (market events behind multiple-choice forecasts: options,
   market probabilities, resolution), `link.ts` + `link-modal.ts` (linking a forecast to a market later:
-  checks, matching options to answers, warnings), `store.ts` (create / update / link / resolve / import notes), `csv.ts` +
+  checks, matching options to answers, warnings), `numeric.ts` (number forecasts: parsing, formatting, the
+  distribution, RPS, coverage), `numeric-markets.ts` (range events as a distribution, resolution),
+  `numeric-note.ts` + `numeric-store.ts` + `numeric-scoring.ts` (their notes and scores), `numeric-form.ts` +
+  `numeric-modal.ts` (their windows), `store.ts` (create / update / link / resolve / import notes), `csv.ts` +
   `export.ts` (CSV export), `importers.ts` (Fatebook / PredictionBook parsers), `bases.ts` (the ready-made
   Bases file), `practice.ts` + `practice-modal.ts` (practice on resolved Manifold questions), `inline-parse.ts` +
   `inline.ts` (inline chips: Reading view post-processor and Live Preview CodeMirror widget), `modals.ts`,

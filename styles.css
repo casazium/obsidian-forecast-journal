@@ -240,3 +240,24 @@ ul.fj-attn.fj-attn > li, ul.fj-attn-reasons.fj-attn-reasons > li { margin-inline
 .fj-link-compare { font-size: var(--font-ui-small); margin: 0 0 var(--size-4-2); padding: var(--size-4-2); border-radius: var(--radius-s); background: var(--background-secondary); }
 .fj-link-compare > div + div { margin-top: var(--size-4-1); color: var(--text-muted); }
 .fj-link-warning { color: var(--text-warning); font-size: var(--font-ui-small); margin: var(--size-4-1) 0; }
+
+/* Number forecasts */
+.fj-points { display: flex; gap: var(--size-4-2); flex-wrap: wrap; }
+.fj-point { display: flex; flex-direction: column; gap: 2px; }
+.fj-point input { width: 6.5em; }
+.fj-point-label { font-size: var(--font-ui-smaller); }
+.fj-buckets-wrap { margin: var(--size-4-2) 0; }
+.fj-buckets td.fj-num { white-space: nowrap; }
+.fj-pit { max-width: 340px; }
+.fj-pit-bar { fill: var(--interactive-accent); }
+.fj-pit-expect { stroke: var(--text-faint); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.fj-band { fill: var(--fj-you); stroke: var(--background-primary); stroke-width: 0; }
+.fj-band.is-80 { opacity: 0.14; }
+.fj-band.is-50 { opacity: 0.22; }
+.fj-fc-line.is-market.is-edge { stroke-width: 1; opacity: 0.6; }
+.fj-fc-result { stroke: var(--text-normal); stroke-width: 1.5; }
+.fj-fc-result-band { fill: var(--text-normal); opacity: 0.12; }
+.fj-fc-label.is-result { fill: var(--text-normal); }
+.fj-fc-swatch.is-band { border-top: 8px solid var(--fj-you); opacity: 0.3; }
+.fj-fc-swatch.is-result { border-top: 2px solid var(--text-normal); }
+.fj-point-label { text-align: left; }

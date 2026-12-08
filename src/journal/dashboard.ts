@@ -1,7 +1,12 @@
 import { Component, MarkdownRenderChild, Notice, TFile, debounce } from "obsidian";
 import { MarketHub, Subscription } from "../hub";
 import { headline, MarketSpec } from "../types";
-import { AttentionItem, AttentionSettings, Observed, needsAttention } from "./attention";
+import { AnyAttentionItem, AttentionSettings, Observed, mergeAttention, needsAttention, numericAttention } from "./attention";
+import { NumericForecastModal, NumericResolveModal, NumericUpdateModal } from "./numeric-modal";
+import { NumericForecast } from "./numeric-note";
+import { NumericSummary, summarizeNumeric } from "./numeric-scoring";
+import { listNumeric, marketMedian, rangeText, resultText } from "./numeric-store";
+import { fmtValue } from "./numeric";
 import { InlineHost } from "./inline";
 import { NewForecastModal, ResolveForecastModal, UpdateForecastModal } from "./modals";
 import { linkProblem } from "./link";
@@ -28,19 +33,23 @@ export interface DashboardHost extends ResolverHost, InlineHost {
 /** Workspace event fired when plugin state (observed prices, snoozes) changes. */
 export const CHANGED_EVENT = "forecast-journal:changed";
 
-export function attentionItems(host: DashboardHost): AttentionItem[] {
-  return needsAttention(listForecasts(host.app), host.observed(), host.snoozed(), host.attentionSettings());
+export function attentionItems(host: DashboardHost): AnyAttentionItem[] {
+  const args = [host.observed(), host.snoozed(), host.attentionSettings()] as const;
+  return mergeAttention(needsAttention(listForecasts(host.app), ...args), numericAttention(listNumeric(host.app), ...args));
 }
 
+const isNumber = (f: AnyAttentionItem["f"]): f is NumericForecast => "kind" in f && f.kind === "number";
+
 /** The "needs attention" list, shared by the dashboard and the `forecasts-attention` block. */
-export function renderAttention(el: HTMLElement, host: DashboardHost, sourcePath: string, items: AttentionItem[]) {
+export function renderAttention(el: HTMLElement, host: DashboardHost, sourcePath: string, items: AnyAttentionItem[]) {
   const ul = el.createEl("ul", { cls: "fj-attn" });
   for (const { f, reasons } of items) {
     const li = ul.createEl("li", { cls: `fj-attn-item is-${reasons[0].kind}` });
     const head = li.createDiv({ cls: "fj-attn-head" });
     head.createEl("a", { text: f.question, cls: "fj-link" }).onclick = () =>
       void host.app.workspace.openLinkText(f.path, sourcePath, false);
-    head.createSpan({ cls: "fj-muted", text: ` · you ${yourForecastText(f)}${f.resolves ? ` · resolves ${f.resolves}` : ""}` });
+    const you = isNumber(f) ? rangeText(f.qs, f.unit, f.step) : yourForecastText(f);
+    head.createSpan({ cls: "fj-muted", text: ` · you ${you}${f.resolves ? ` · resolves ${f.resolves}` : ""}` });
     const r = li.createEl("ul", { cls: "fj-attn-reasons" });
     for (const reason of reasons) {
       const ri = r.createEl("li", { cls: `is-${reason.kind}` });
@@ -50,8 +59,10 @@ export function renderAttention(el: HTMLElement, host: DashboardHost, sourcePath
     const act = li.createDiv({ cls: "fj-attn-actions" });
     const file = host.app.vault.getAbstractFileByPath(f.path);
     if (!(file instanceof TFile)) continue;
-    act.createEl("button", { text: "Update", cls: "fj-small" }).onclick = () => new UpdateForecastModal(host, file, f).open();
-    act.createEl("button", { text: "Resolve", cls: "fj-small" }).onclick = () => new ResolveForecastModal(host, file, f).open();
+    act.createEl("button", { text: "Update", cls: "fj-small" }).onclick = () =>
+      (isNumber(f) ? new NumericUpdateModal(host, file, f) : new UpdateForecastModal(host, file, f)).open();
+    act.createEl("button", { text: "Resolve", cls: "fj-small" }).onclick = () =>
+      (isNumber(f) ? new NumericResolveModal(host, file, f) : new ResolveForecastModal(host, file, f)).open();
     if (reasons.some((x) => x.kind !== "overdue")) {
       act.createEl("button", { text: "Snooze 7 days", cls: "fj-small" }).onclick = () => void host.snooze(f.path, 7);
     }
@@ -156,7 +167,7 @@ export class ForecastDashboard extends MarkdownRenderChild {
     void this.host.app.workspace.openLinkText(path, this.sourcePath, false);
   }
 
-  private fileFor(f: Forecast): TFile | null {
+  private fileFor(f: { path: string }): TFile | null {
     const file = this.host.app.vault.getAbstractFileByPath(f.path);
     return file instanceof TFile ? file : null;
   }
@@ -172,8 +183,10 @@ export class ForecastDashboard extends MarkdownRenderChild {
 
     const all = listForecasts(this.host.app);
     const s = summarize(all, this.host.scoringMode(), 10, this.host.lateDays());
+    const numbers = listNumeric(this.host.app);
+    const ns = summarizeNumeric(numbers, this.host.scoringMode(), this.host.lateDays());
 
-    this.renderHeader(root, s, all);
+    this.renderHeader(root, s, all, numbers);
     this.renderAttentionSection(root);
     this.renderCalibration(root, s);
     this.renderBreakdown(root, s);
@@ -181,11 +194,13 @@ export class ForecastDashboard extends MarkdownRenderChild {
     this.renderHorizons(root, s);
     this.renderOpen(root, all);
     this.renderResolved(root, s);
+    this.renderNumbers(root, ns, numbers);
   }
 
-  private renderHeader(root: HTMLElement, s: Summary, all: Forecast[]) {
+  private renderHeader(root: HTMLElement, s: Summary, all: Forecast[], numbers: NumericForecast[]) {
     const bar = root.createDiv({ cls: "fj-actions" });
     bar.createEl("button", { text: "New forecast", cls: "mod-cta" }).onclick = () => new NewForecastModal(this.host).open();
+    bar.createEl("button", { text: "New number forecast" }).onclick = () => new NumericForecastModal(this.host).open();
     const check = bar.createEl("button", { text: "Check resolutions" });
     check.onclick = async () => {
       check.disabled = true; check.setText("Checking…");
@@ -228,8 +243,10 @@ export class ForecastDashboard extends MarkdownRenderChild {
         ? `0 is perfect, ${CHANCE_LOG.toFixed(3)} is always 50%; punishes confident misses${vsM}`
         : "No resolved forecasts yet");
     }
-    const due = all.filter((f) => isDue(f)).length;
-    tile("Open", String(s.open), due ? `${due} past their resolve date` : `${s.voided ? `${s.voided} voided · ` : ""}none overdue`);
+    const due = [...all, ...numbers].filter((f) => isDue(f)).length;
+    const open = s.open + numbers.filter((f) => f.status === "open").length;
+    const voided = s.voided + numbers.filter((f) => f.status === "void").length;
+    tile("Open", String(open), due ? `${due} past their resolve date` : `${voided ? `${voided} voided · ` : ""}none overdue`);
     if (s.excluded) {
       const done = s.excludedResolved ? ` (${s.excludedResolved} resolved)` : "";
       root.createDiv({ cls: "fj-muted fj-note", text: `${s.excluded} forecast${s.excluded === 1 ? " is" : "s are"} excluded from stats${done} and left out of every score below. Run "Include this forecast in stats again" in one to bring it back.` });
@@ -495,5 +512,128 @@ export class ForecastDashboard extends MarkdownRenderChild {
       tr.createEl("td", { text: verdict, cls: "fj-muted" });
     }
     stackOnPhones(table);
+  }
+
+  /** Number forecasts, scored apart from the Brier scores above: how often your ranges held the answer, and against the market. */
+  private renderNumbers(root: HTMLElement, ns: NumericSummary, numbers: NumericForecast[]) {
+    if (!numbers.length) return;
+    root.createEl("h4", { text: "Number forecasts" });
+    const tiles = root.createDiv({ cls: "fj-tiles" });
+    const tile = (label: string, value: string, sub: string) => {
+      const t = tiles.createDiv({ cls: "fj-tile" });
+      t.createDiv({ cls: "fj-tile-label", text: label });
+      t.createDiv({ cls: "fj-tile-value", text: value });
+      t.createDiv({ cls: "fj-tile-sub", text: sub });
+    };
+    const n1 = (x: number) => String(Math.round(x * 10) / 10);
+    for (const [width, c] of [[80, ns.cover80], [50, ns.cover50]] as const) {
+      tile(`Your ${width}% ranges`, c.rate === undefined ? "—" : fmtPct(c.rate),
+        c.rate === undefined ? "Appears once a number forecast resolves"
+          : `Held the answer ${n1(c.hits)} of ${c.n} times; should be about ${width}% · plausible range ${fmtPct(c.lo)}–${fmtPct(c.hi)}`);
+    }
+    if (ns.edge !== undefined && ns.market! > 0) {
+      const skill = ns.edge / ns.market!;
+      const tie = Math.abs(skill) < 0.005;
+      tile("You vs the market", tie ? "Even" : `${skill > 0 ? "▲" : "▼"} ${pctSkill(skill)}`,
+        `Ranked probability score over ${ns.h2hN} question${ns.h2hN === 1 ? "" : "s"}, lower is better: ${b3(ns.you)} vs ${b3(ns.market)} · won ${ns.wins}, lost ${ns.losses}`);
+    } else {
+      tile("You vs the market", "—", "Resolve a number forecast that has a market to see this");
+    }
+    const notes: string[] = [];
+    if (ns.excluded) notes.push(`${ns.excluded} excluded from stats.`);
+    if (ns.late) notes.push(`${ns.late} late (first made less than ${days(this.host.lateDays())} before resolving): left out of your ranges, still counted against the market.`);
+    if (ns.cover80.n > 0 && ns.cover80.n < 10) notes.push(`Only ${ns.cover80.n} resolved: too few to say much about your ranges yet.`);
+    if (notes.length) root.createDiv({ cls: "fj-muted fj-note", text: notes.join(" ") });
+    if (ns.pits.length) this.pitChart(root.createDiv({ cls: "fj-chart fj-pit" }), ns.pitBins);
+
+    const open = numbers.filter((f) => f.status === "open").sort((a, b) => (a.resolves ?? "9999").localeCompare(b.resolves ?? "9999"));
+    if (open.length) {
+      root.createEl("h5", { text: `Open (${open.length})` });
+      const table = root.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
+      const hr = table.createEl("thead").createEl("tr");
+      for (const h of ["Question", "You", "Market median", "Resolves", ""]) hr.createEl("th", { text: h });
+      const tb = table.createEl("tbody");
+      const t = today();
+      for (const f of open) {
+        const tr = tb.createEl("tr");
+        const q = tr.createEl("td");
+        q.createEl("a", { text: f.question, cls: "fj-link" }).onclick = () => this.open(f.path);
+        if (f.topic) q.createSpan({ cls: "fj-chip", text: f.topic });
+        if (f.excluded) q.createSpan({ cls: "fj-chip fj-chip-muted", text: "not scored" });
+        tr.createEl("td", { text: rangeText(f.qs, f.unit, f.step) });
+        const med = marketMedian(f.history[f.history.length - 1].mkt);
+        tr.createEl("td", { text: med === undefined ? "—" : fmtValue(med, f.unit, f.step), cls: "fj-num" });
+        tr.createEl("td", { text: f.resolves ?? "—", cls: f.resolves && f.resolves <= t ? "fj-num fj-overdue" : "fj-num" });
+        const act = tr.createEl("td");
+        act.createEl("button", { text: "Update", cls: "fj-small" }).onclick = () => {
+          const file = this.fileFor(f);
+          if (file) new NumericUpdateModal(this.host, file, f).open();
+        };
+        act.createEl("button", { text: "Resolve", cls: "fj-small" }).onclick = () => {
+          const file = this.fileFor(f);
+          if (file) new NumericResolveModal(this.host, file, f).open();
+        };
+      }
+      stackOnPhones(table);
+    }
+
+    if (ns.scored.length) {
+      root.createEl("h5", { text: `Resolved (${ns.scored.length})` });
+      const table = root.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
+      const hr = table.createEl("thead").createEl("tr");
+      const tw = this.host.scoringMode() === "time";
+      for (const h of ["Question", "Answer", "Your last range", tw ? "In 80% (of the time)" : "In 80%", "Your score", "Market score", ""]) hr.createEl("th", { text: h });
+      const tb = table.createEl("tbody");
+      for (const r of [...ns.scored].sort((a, b) => (b.f.resolvedOn ?? "").localeCompare(a.f.resolvedOn ?? ""))) {
+        const f = r.f;
+        const tr = tb.createEl("tr");
+        const q = tr.createEl("td");
+        q.createEl("a", { text: f.question, cls: "fj-link" }).onclick = () => this.open(f.path);
+        if (r.late) q.createSpan({ cls: "fj-chip fj-chip-muted", text: "late" });
+        tr.createEl("td", { text: resultText(r.result, f.unit, f.step), cls: "fj-num" });
+        tr.createEl("td", { text: rangeText(f.qs, f.unit, f.step) });
+        tr.createEl("td", { text: r.in80 === undefined ? "—" : tw && r.points > 1 ? fmtPct(r.in80) : r.in80 >= 0.5 ? "yes" : "no", cls: "fj-num" });
+        tr.createEl("td", { text: b3(r.you), cls: "fj-num" });
+        tr.createEl("td", { text: b3(r.market), cls: "fj-num" });
+        const verdict = r.market === undefined ? "" : r.you! < r.market ? "✓ you" : r.you! > r.market ? "market" : "tie";
+        tr.createEl("td", { text: verdict, cls: "fj-muted" });
+      }
+      stackOnPhones(table);
+      root.createDiv({ cls: "fj-muted fj-note", text: "Scores against the market are ranked probability scores at the market's own range edges: 0 is perfect, lower is better." });
+    }
+  }
+
+  /** Where answers fell within your forecasts, in fifths: about even bars means your ranges are the right width. */
+  private pitChart(el: HTMLElement, bins: number[]) {
+    const W = 300, H = 170, L = 30, R = 10, T = 10, B = 40;
+    const pw = W - L - R, ph = H - T - B;
+    const n = bins.reduce((a, b) => a + b, 0);
+    const top = Math.max(1, ...bins, Math.ceil(n / bins.length));
+    const y = (v: number) => T + (1 - v / top) * ph;
+    const names = ["lowest fifth", "second fifth", "middle fifth", "fourth fifth", "highest fifth"];
+    const svg = svgEl("svg", {
+      viewBox: `0 0 ${W} ${H}`, class: "fj-svg", role: "img",
+      "aria-label": `Where ${n} answer${n === 1 ? "" : "s"} fell within your forecasts: ${bins.map((b, i) => `${b} in the ${names[i]}`).join(", ")}. About even bars means your ranges are the right width.`,
+    });
+    el.appendChild(svg);
+    for (const v of [0, top]) {
+      svgEl("line", { x1: L, x2: L + pw, y1: y(v), y2: y(v), class: "fj-grid" }, svg);
+      svgEl("text", { x: L - 6, y: y(v) + 4, class: "fj-axis-label", "text-anchor": "end" }, svg).textContent = String(v);
+    }
+    const slot = pw / bins.length, bw = slot - 4;
+    bins.forEach((b, i) => {
+      const x0 = L + i * slot + 2;
+      if (b > 0) svgEl("rect", { x: x0, y: y(b), width: bw, height: y(0) - y(b), rx: 2, class: "fj-pit-bar" }, svg);
+      svgEl("text", { x: x0 + bw / 2, y: H - B + 14, class: "fj-axis-label", "text-anchor": "middle" }, svg).textContent = `${i * 20}–${i * 20 + 20}`;
+      const hit = svgEl("rect", { x: x0, y: T, width: bw, height: ph, class: "fj-hit" }, svg);
+      const text = `${b} answer${b === 1 ? "" : "s"} in the ${names[i]} of your forecast (${i * 20}th–${i * 20 + 20}th percentile)`;
+      hit.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") this.showTip(text, hit); });
+      hit.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") this.tooltip.removeClass("is-visible"); });
+      hit.addEventListener("pointerdown", (e) => { e.stopPropagation(); this.showTip(text, hit); });
+    });
+    // What well-sized ranges would give: the same in every fifth.
+    svgEl("line", { x1: L, x2: L + pw, y1: y(n / bins.length), y2: y(n / bins.length), class: "fj-pit-expect" }, svg);
+    svgEl("text", { x: L + pw / 2, y: H - 4, class: "fj-axis-title", "text-anchor": "middle" }, svg).textContent = "Where the answer fell in your forecast (percentile)";
+    el.createDiv({ cls: "fj-muted fj-note", text: "The dashed line is what well-sized ranges would give: the same count in every fifth. Tall outer bars mean your ranges are too narrow; a tall middle, too wide." });
   }
 }

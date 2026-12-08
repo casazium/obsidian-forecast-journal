@@ -1,6 +1,9 @@
 import { Observed } from "./attention";
 import { Forecast } from "./schema";
 import { isLinkPoint } from "./scoring";
+import { quantile } from "./numeric";
+import { marketQuantile } from "./numeric-markets";
+import { NumericForecast, distOf } from "./numeric-note";
 
 /**
  * Everything the per-forecast chart draws, computed without the DOM so it can be tested.
@@ -182,4 +185,78 @@ export function pointAt(points: ChartPoint[], t: number): number {
   let i = 0;
   while (i + 1 < points.length && points[i + 1].t <= t) i++;
   return i;
+}
+
+// ---------- Number forecasts ----------
+
+export interface BandStep {
+  from: number;
+  to: number;
+  /** 10%, 25%, median, 75%, 90% points. */
+  lo80: number;
+  lo50: number;
+  mid: number;
+  hi50: number;
+  hi80: number;
+}
+
+export interface NumericChartModel {
+  t0: number;
+  t1: number;
+  you: BandStep[];
+  /** The market's implied points at each forecast where it had a reading (gaps where it didn't). */
+  market: BandStep[];
+  /** Value axis: its range and tick values. */
+  y0: number;
+  y1: number;
+  yTicks: number[];
+  end: { t: number; kind: "resolved" | "void" | "now" };
+  /** The answer, or the range it's known to be in (an open end runs off the chart). */
+  result?: { lo?: number; hi?: number };
+  ticks: Tick[];
+}
+
+/** Up to about `max` round tick values covering [lo, hi]. */
+export function niceTicks(lo: number, hi: number, max = 5): number[] {
+  if (!(hi > lo)) return [lo];
+  const raw = (hi - lo) / Math.max(1, max - 1);
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => (hi - lo) / s <= max - 1 + 1e-9) ?? 10 * mag;
+  const out: number[] = [];
+  for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + step * 1e-9; v += step) out.push(Number(v.toPrecision(12)));
+  return out;
+}
+
+/** The chart for a number forecast, or null if it has no dated history. */
+export function buildNumericChartModel(f: NumericForecast, now: number): NumericChartModel | null {
+  const h = [...f.history].filter((x) => x.t > 0).sort((a, b) => a.t - b.t);
+  if (!h.length) return null;
+  const lastT = h[h.length - 1].t;
+  const end: NumericChartModel["end"] = f.status === "open" ? { t: Math.max(now, lastT), kind: "now" }
+    : { t: Math.max(f.resolvedAt ?? lastT, lastT), kind: f.status === "void" ? "void" : "resolved" };
+  const to = (i: number) => (i + 1 < h.length ? h[i + 1].t : end.t);
+  const you = h.map((pt, i) => {
+    const d = distOf(f, pt.qs);
+    const q = (p: number) => quantile(d, p);
+    return { from: pt.t, to: to(i), lo80: q(0.1), lo50: q(0.25), mid: q(0.5), hi50: q(0.75), hi80: q(0.9) };
+  });
+  const market = h.flatMap((pt, i) => {
+    const c = pt.mkt;
+    if (!c || c.edges.length < 2) return [];
+    const q = (p: number) => marketQuantile(c, p);
+    return [{ from: pt.t, to: to(i), lo80: q(0.1), lo50: q(0.25), mid: q(0.5), hi50: q(0.75), hi80: q(0.9) }];
+  });
+  const r = f.status === "resolved" && f.result ? ("value" in f.result ? { lo: f.result.value, hi: f.result.value } : f.result) : undefined;
+  const vals = [...you, ...market].flatMap((s) => [s.lo80, s.hi80]);
+  if (r?.lo !== undefined) vals.push(r.lo);
+  if (r?.hi !== undefined) vals.push(r.hi);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const pad = (hi - lo) * 0.08 || Math.max(Math.abs(lo) * 0.05, f.step || 1);
+  lo -= pad; hi += pad;
+  if (f.min !== undefined) lo = Math.max(lo, f.min);
+  if (f.max !== undefined) hi = Math.min(hi, f.max);
+  const yTicks = niceTicks(lo, hi).filter((v) => v >= lo && v <= hi);
+  const t0 = h[0].t;
+  const t1 = Math.max(end.t, t0 + HOUR);
+  return { t0, t1, you, market, y0: lo, y1: hi, yTicks, end, ...(r ? { result: r } : {}), ticks: timeTicks(t0, t1) };
 }

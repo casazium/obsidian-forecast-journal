@@ -7,9 +7,12 @@ import { ForecastChartBlock } from "./journal/forecast-chart";
 import { inlineEditorExtension, inlinePostProcessor, saveAllDrafts } from "./journal/inline";
 import { ImportModal, NewForecastModal, ResolveDateModal, ResolveForecastModal, UpdateForecastModal } from "./journal/modals";
 import { exportCsv } from "./journal/export";
+import { listNumeric, numericForFile } from "./journal/numeric-store";
+import { NumericResolveModal, NumericUpdateModal } from "./journal/numeric-modal";
+import { NumericForecast } from "./journal/numeric-note";
 import { linkProblem } from "./journal/link";
 import { LinkForecastModal } from "./journal/link-modal";
-import { BASES_MIN_VERSION, ensureBase } from "./journal/bases";
+import { BASES_MIN_VERSION, ensureBase, recreateBase } from "./journal/bases";
 import { PracticeChange, PracticeRecord, applyPractice } from "./journal/practice";
 import { PracticeModal } from "./journal/practice-modal";
 import { AUTO_CHECK_TICK_MS, autoCheckDue, checkAllResolutions } from "./journal/resolver";
@@ -158,9 +161,21 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
         } catch (e) { new Notice(`Couldn't open the forecasts base: ${(e as Error).message}`); }
       },
     });
+    // An existing base is never changed by updates; this writes the current one (keeping the old as a copy).
+    if (requireApiVersion(BASES_MIN_VERSION)) this.addCommand({
+      id: "recreate-forecasts-base", name: "Recreate forecasts base (keeps the old one as a copy)",
+      callback: async () => {
+        try {
+          const { file, kept } = await recreateBase(this.app, this.settings.folder);
+          await this.app.workspace.getLeaf(false).openFile(file);
+          new Notice(`Wrote a fresh ${file.path}.${kept ? ` Your old one is now ${kept}.` : ""}`);
+        } catch (e) { new Notice(`Couldn't recreate the forecasts base: ${(e as Error).message}`); }
+      },
+    });
     this.addCommand({
       id: "update-forecast", name: "Update this forecast",
-      checkCallback: (checking) => this.withActiveForecast(checking, (file, f) => new UpdateForecastModal(this, file, f).open()),
+      checkCallback: (checking) => this.withActiveForecast(checking, (file, f) => new UpdateForecastModal(this, file, f).open(),
+        (file, f) => new NumericUpdateModal(this, file, f).open()),
     });
     this.addCommand({
       id: "link-forecast", name: "Link this forecast to a market",
@@ -172,12 +187,15 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
     });
     this.addCommand({
       id: "resolve-forecast", name: "Resolve this forecast",
-      checkCallback: (checking) => this.withActiveForecast(checking, (file, f) => new ResolveForecastModal(this, file, f).open()),
+      checkCallback: (checking) => this.withActiveForecast(checking, (file, f) => new ResolveForecastModal(this, file, f).open(),
+        (file, f) => new NumericResolveModal(this, file, f).open()),
     });
     this.addCommand({
       id: "change-resolve-date", name: "Change this forecast's resolve date",
-      checkCallback: (checking) => this.withActiveForecast(checking, (file, f) =>
-        new ResolveDateModal(this, file, f, () => this.notifyChanged()).open()),
+      checkCallback: (checking) => {
+        const open = (file: TFile, f: { question: string; resolves?: string }) => new ResolveDateModal(this, file, f, () => this.notifyChanged()).open();
+        return this.withActiveForecast(checking, open, open);
+      },
     });
     // Two commands rather than one toggle, so the palette says what will happen.
     for (const exclude of [true, false]) {
@@ -186,7 +204,7 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
         name: exclude ? "Exclude this forecast from stats" : "Include this forecast in stats again",
         checkCallback: (checking) => {
           const file = this.app.workspace.getActiveFile();
-          const f = forecastForFile(this.app, file);
+          const f = forecastForFile(this.app, file) ?? numericForFile(this.app, file);
           if (!file || !f || f.excluded === exclude) return false;
           if (!checking) void setExcluded(this.app, file, exclude).then(() => {
             new Notice(exclude ? "Excluded from stats. It still shows in your open list until it resolves." : "Included in stats again.");
@@ -219,15 +237,15 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
     this.addCommand({
       id: "insert-forecast-chart", name: "Insert forecast chart",
       editorCheckCallback: (checking, editor, ctx) => {
-        if (!forecastForFile(this.app, ctx.file)) return false; // only in forecast notes; elsewhere, link one inside the block
+        if (!forecastForFile(this.app, ctx.file) && !numericForFile(this.app, ctx.file)) return false; // only in forecast notes; elsewhere, link one inside the block
         if (!checking) editor.replaceSelection(`${CHART_BLOCK}\n`);
         return true;
       },
     });
     this.addCommand({
       id: "export-csv", name: "Export forecasts to CSV",
-      callback: () => void exportCsv(this.app, this.settings.folder, listForecasts(this.app), this.settings.scoringMode)
-        .then((paths) => new Notice(`Exported to ${paths.join(" and ")}.`))
+      callback: () => void exportCsv(this.app, this.settings.folder, listForecasts(this.app), this.settings.scoringMode, listNumeric(this.app))
+        .then((paths) => new Notice(`Exported to ${paths.join(", ")}.`))
         .catch((e: Error) => new Notice(`Export failed: ${e.message}`)),
     });
     this.addCommand({
@@ -262,13 +280,17 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
 
   onunload() { this.hub?.dispose(); }
 
-  private withActiveForecast(checking: boolean, run: (file: TFile, f: NonNullable<ReturnType<typeof forecastForFile>>) => void): boolean {
+  /** Runs `run` for an open yes/no or multiple-choice forecast, `runNumeric` for an open number forecast (none: not offered). */
+  private withActiveForecast(checking: boolean, run: (file: TFile, f: NonNullable<ReturnType<typeof forecastForFile>>) => void,
+    runNumeric?: (file: TFile, f: NumericForecast) => void): boolean {
     const file = this.app.workspace.getActiveFile();
+    if (!file) return false;
     const f = forecastForFile(this.app, file);
-    if (!file || !f) return false;
-    if (f.status !== "open") return false; // only open forecasts can be updated or resolved
-    if (!checking) run(file, f);
-    return true;
+    const n = f ? null : numericForFile(this.app, file);
+    // Only open forecasts can be updated or resolved.
+    if (f?.status === "open") { if (!checking) run(file, f); return true; }
+    if (n?.status === "open" && runNumeric) { if (!checking) runNumeric(file, n); return true; }
+    return false;
   }
 
   /** At most once a day, if anything needs a look. Click it to open the dashboard. */
@@ -293,7 +315,7 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
     this.lastCheckAt = Date.now();
     const r = await checkAllResolutions(this);
     if (r.resolved.length) {
-      const list = r.resolved.slice(0, 5).map((x) => `• ${x.question}: ${x.result.toUpperCase()}`).join("\n");
+      const list = r.resolved.slice(0, 5).map((x) => `• ${x.question}: ${["yes", "no", "void"].includes(x.result) ? x.result.toUpperCase() : x.result}`).join("\n");
       new Notice(`${r.resolved.length} forecast${r.resolved.length === 1 ? "" : "s"} resolved:\n${list}`, 10_000);
     } else if (userAsked) {
       new Notice(`Checked ${r.checked} open market forecast${r.checked === 1 ? "" : "s"}: none resolved yet.${r.errors.length ? ` ${r.errors.length} errors (see console).` : ""}`);
