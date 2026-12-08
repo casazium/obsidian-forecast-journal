@@ -1,6 +1,6 @@
 {
   "name": "obsidian-forecast-journal",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "description": "Forecast journal for Obsidian with live Kalshi, Polymarket and Manifold benchmarks",
   "scripts": {

@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.7.0
+
+### New
+- **Date forecasts** ("When will X happen?"). Set *Kind* to *Date* in New forecast, press *New date
+  forecast* on the dashboard, or run *New date forecast*. Pick your 10% date, median and 90% date
+  (optionally 25% and 75% too). Your chance starts on the day you make or update the forecast, so none
+  goes on days already gone.
+- Link a Polymarket "…by December 31?" event or a Kalshi "When will…?" event with "Before …" markets:
+  - Look up fills in the question.
+  - Updates record the market's chance at each deadline next to your dates.
+  - The table beside your dates shows the market's chance up to its last deadline, and its median as
+    "after Dec 31, 2027" when it lies beyond that.
+  - Stale markets (past their deadline and never settled) are left out.
+- Date forecasts resolve themselves once a deadline settles YES and every earlier one has settled, to the
+  window between the last NO and the first YES (or the day itself). When every deadline settles NO,
+  *Needs attention* says the market ended, and Resolve offers "not by …" in one click. Resolve by hand
+  with a date, a month, a window or "not by 2027-12-31".
+- Scored with number forecasts, in the dashboard's *Number and date forecasts* section (*Date forecasts*
+  if you have no number forecasts): your 80% and 50% ranges, where answers fell, and the ranked probability score against the market at its deadlines.
+  Answers known only as "not by …" can't say which side of your range they fell on: the tile counts them
+  apart.
+- The forecast chart puts dates up the side, with a line for today and the market's band up to its last
+  deadline.
+- CSV export: the number tables gain a `kind` column, and date forecasts' dates are written as `YYYY-MM-DD`.
+- **Recreate forecasts base** now shows date forecasts' dates and answers. Existing bases list them as
+  "multiple choice" until recreated.
+
+### Changed
+- Update, Resolve, Change resolve date, Exclude/Include and Insert forecast chart work in date forecast
+  notes too.
+
 ## 0.6.0
 
 ### New
