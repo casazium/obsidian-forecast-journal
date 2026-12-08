@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.0
+
+### New
+- **Practice history.** The dashboard ends with a Practice section once you've practiced: your yes/no
+  Brier score against the market's, how often your 80% ranges held the answer in number and date
+  practice, your record against the market, and your latest 20 answers of each kind, with links to the
+  questions. It stays apart from your real stats. **Export forecasts to CSV** writes all your practice
+  answers too, to `… practice.csv` and `… practice ranges.csv`. An open dashboard updates after each answer.
+
 ## 0.12.0
 
 ### New
