@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.0
+
+### New
+- **Inline number and date forecasts.** Write `` `fc 3.1 / 3.4 / 3.8 What will CPI be? | kalshi:… | unit % | step 0.1` ``
+  or `` `fc 2027-03-01 / 2027-06-01 / 2027-12-01 When will X? | polymarket:…` `` in any note: your 10%,
+  median and 90% points (or five), then the question, with an optional market, resolve date, `#topic` and,
+  for numbers, unit, step and lowest and highest values. Save it like a yes/no one: it becomes a number or
+  date forecast note (with the market's reading, if linked) and a chip showing your range, with an Update
+  button. **Save inline forecasts in this note** saves these too.
+
 ## 0.11.0
 
 ### Changed
