@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.0
+
+### Changed
+- **Fairer scores against the market for numbers and dates.** The score only looked at the market's own
+  edges, so a forecast far past one end counted as right at nearly all of them: a gas-price range of 3.0 to
+  3.4 "beat" a market whose range started at 4.1 when the answer was 4.106. When your range or the answer
+  is past the market's ends, the edges now carry on at the market's usual spacing out to them, with the
+  market keeping the chance it gave at its end edge. A forecast far off now scores worse the further off it
+  is. Scores against the market for resolved number and date forecasts, and for range practice, are worked
+  out again with this, so some will change.
+
 ## 0.10.0
 
 ### New
