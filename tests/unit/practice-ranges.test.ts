@@ -415,8 +415,22 @@ describe("range practice: scores", () => {
     assert.deepEqual([s.in80, s.in50], [true, true]);
     near(s.pit, 0.5);
     const d = practiceDist(NUM);
-    near(s.you, rps((e) => cdf(d, e), NUM.mkt!.edges, NUM.result)!);
-    near(s.market, rps((e) => NUM.mkt!.cum[NUM.mkt!.edges.indexOf(e)], NUM.mkt!.edges, NUM.result)!);
+    // The market's edges and one more 0.1 out on each side, to your 10% and 90% points (0.1 and 0.5).
+    const edges = [0.05, ...NUM.mkt!.edges, 0.55];
+    near(s.you, rps((e) => cdf(d, e), edges, NUM.result)!);
+    near(s.market, rps((e) => (e < 0.1 ? 0.09 : e > 0.5 ? 0.94 : NUM.mkt!.cum[NUM.mkt!.edges.indexOf(e)]), edges, NUM.result)!);
+  });
+
+  it("doesn't call a range far off the answer a win over the market", () => {
+    const gas: RangePracticeRecord = {
+      id: "kalshi:KXAAAGASM-26JUL31", title: "Gas prices in the US this month?", kind: "number", unit: "", step: 0.01, asOf: ASOF_K,
+      qs: [3, 3.2, 3.4], result: { value: 4.106 }, at: 7,
+      mkt: { edges: [4.105, 4.125, 4.145, 4.165, 4.185, 4.205, 4.225, 4.245, 4.265, 4.285, 4.305, 4.405, 4.505], cum: [0.015, 0.035, 0.085, 0.115, 0.195, 0.29, 0.415, 0.55, 0.705, 0.805, 0.84, 0.965, 0.985] },
+    };
+    const s = scoreRangePractice(gas);
+    assert.ok(s.you! > s.market!);
+    assert.match(rangeRevealLines(gas).at(-1)!, /The market did better\.$/);
+    assert.match(rangeRevealLines({ ...gas, qs: [4.0, 4.1, 4.2] }).at(-1)!, /You beat the market\.$/);
   });
 
   it("misses when the answer is outside, and has no RPS without a reading", () => {

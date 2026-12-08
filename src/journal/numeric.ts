@@ -201,6 +201,34 @@ export function rps(F: (e: number) => number, edges: number[], r: NumericResult)
   return n ? sum / n : undefined;
 }
 
+/** The most cut-offs `extendEdges` adds on each side of a market's own. */
+export const MAX_EXTRA_EDGES = 100;
+
+/**
+ * A market's edges (ascending), carried on past its ends at its usual spacing (the median gap between its
+ * edges) out to `lo` below and `hi` above, so a forecast far from the market's range is scored for how far
+ * off it is. A side that would need more than `MAX_EXTRA_EDGES` spaces them wider instead. Edges past
+ * `min` or at or past `max`, where the answer is certain, are left out. With fewer than two edges there's no
+ * spacing to go by, so they're returned as they are.
+ */
+export function extendEdges(edges: number[], lo: number, hi: number, bounds: { min?: number; max?: number } = {}): number[] {
+  if (edges.length < 2 || !Number.isFinite(lo) || !Number.isFinite(hi)) return [...edges];
+  const gaps = edges.slice(1).map((e, i) => e - edges[i]).filter((g) => g > 0).sort((a, b) => a - b);
+  if (!gaps.length) return [...edges];
+  const g = gaps[Math.floor((gaps.length - 1) / 2)];
+  const side = (from: number, to: number, dir: -1 | 1): number[] => {
+    const span = (to - from) * dir;
+    if (!(span > 0)) return [];
+    let n = Math.ceil(span / g - 1e-9), gap = g;
+    if (n > MAX_EXTRA_EDGES) { n = MAX_EXTRA_EDGES; gap = span / n; }
+    return Array.from({ length: n }, (_, k) => clean(from + dir * (k + 1) * gap));
+  };
+  const first = edges[0], last = edges[edges.length - 1];
+  const below = side(first, lo, -1).reverse().filter((e) => bounds.min === undefined || e >= bounds.min);
+  const above = side(last, hi, 1).filter((e) => bounds.max === undefined || e < bounds.max);
+  return [...below, ...edges, ...above];
+}
+
 /**
  * Where the answer fell in your distribution (0–1; a well-calibrated forecaster's land evenly). With a
  * step, the middle of the answer's step. A range result uses the middle of its range's probability; an

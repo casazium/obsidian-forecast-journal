@@ -1,12 +1,12 @@
-import { NumericResult, cdf, central, inRange, pit, pitHistogram, rps } from "./numeric";
+import { Dist, NumericResult, cdf, central, extendEdges, inRange, pit, pitHistogram, quantile, rps } from "./numeric";
 import { MarketCdf, marketCdfAt, readable } from "./numeric-markets";
 import { NumericForecast, NumericPoint, distOf, numericLinkPoint, ownNumericPoints } from "./numeric-note";
 import { ScoringMode, wilson } from "./scoring";
 
 /**
  * Scores for numeric forecasts. They're kept apart from the Brier scores of yes/no and multiple-choice
- * questions: against the market by ranked probability score (RPS) at the market's own edges, and your
- * ranges by how often they held the answer (coverage) and where in them it fell (PIT).
+ * questions: against the market by ranked probability score (RPS) at the market's own edges (carried on past
+ * its ends when you or the answer are beyond them), and your ranges by how often they held the answer (coverage) and where in them it fell (PIT).
  */
 
 const DAY = 86_400_000;
@@ -21,14 +21,29 @@ function weights(f: NumericForecast, h: NumericPoint[]): number[] {
   return total > 0 ? w.map((x) => x / total) : h.map((_, i) => (i === h.length - 1 ? 1 : 0));
 }
 
-/** RPS of you and the market at one point, on the market's edges then; undefined without a market reading. */
+/**
+ * RPS of you and the market against the answer: at the market's edges, carried on past its ends at its
+ * usual spacing out to your 10% and 90% points and the answer (see `extendEdges`), so a forecast far off
+ * is scored for how far off it is. Past its ends the market's chance stays what it gave at its end edge.
+ * Undefined without a market reading or when the answer decides no edge.
+ */
+export function marketRps(d: Dist, mkt: { edges: number[]; cum: number[] }, r: NumericResult): { you: number; market: number } | undefined {
+  const n = mkt.edges.length;
+  if (!n) return undefined;
+  const known = "value" in r ? [r.value] : [r.lo, r.hi].filter((x): x is number => x !== undefined);
+  const lo = Math.min(quantile(d, 0.1), ...known), hi = Math.max(quantile(d, 0.9), ...known);
+  const edges = extendEdges(mkt.edges, lo, hi, { min: d.min, max: d.max });
+  const cum = new Map(mkt.edges.map((e, i) => [e, mkt.cum[i]]));
+  const M = (e: number) => cum.get(e) ?? (e < mkt.edges[0] ? mkt.cum[0] : mkt.cum[n - 1]);
+  const you = rps((e) => cdf(d, e), edges, r);
+  const market = rps(M, edges, r);
+  return you === undefined || market === undefined ? undefined : { you, market };
+}
+
+/** RPS of you and the market at one point (see `marketRps`); undefined without a market reading. */
 export function pointRps(f: NumericForecast, pt: NumericPoint, r: NumericResult): { you: number; market: number } | undefined {
   if (!pt.mkt?.edges.length) return undefined;
-  const d = distOf(f, pt.qs, pt.t);
-  const you = rps((e) => cdf(d, e), pt.mkt.edges, r);
-  const cum = new Map(pt.mkt.edges.map((e, i) => [e, pt.mkt!.cum[i]]));
-  const market = rps((e) => cum.get(e)!, pt.mkt.edges, r);
-  return you === undefined || market === undefined ? undefined : { you, market };
+  return marketRps(distOf(f, pt.qs, pt.t), pt.mkt, r);
 }
 
 export interface NumericScore {

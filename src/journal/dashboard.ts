@@ -625,7 +625,7 @@ export class ForecastDashboard extends MarkdownRenderChild {
         tr.createEl("td", { text: verdict, cls: "fj-muted" });
       }
       stackOnPhones(table);
-      root.createDiv({ cls: "fj-muted fj-note", text: `Scores against the market are ranked probability scores at the market's own range edges${anyDates ? " (or deadlines)" : ""}: 0 is perfect, lower is better.` });
+      root.createDiv({ cls: "fj-muted fj-note", text: `Scores against the market are ranked probability scores at the market's own range edges${anyDates ? " (or deadlines)" : ""}, carried on past its ends when your range or the answer is beyond them: 0 is perfect, lower is better.` });
     }
   }
 

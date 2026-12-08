@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
-  Dist, LEVELS_3, LEVELS_5, atMost, cdf, central, clean, fmtValue, inRange, levelsFor, parseNumber, pit, pitHistogram, plain,
+  Dist, LEVELS_3, LEVELS_5, MAX_EXTRA_EDGES, atMost, cdf, central, clean, extendEdges, fmtValue, inRange, levelsFor, parseNumber, pit, pitHistogram, plain,
   quantile, quantileProblem, rps, stepDecimals,
 } from "../../src/journal/numeric";
 
@@ -352,5 +352,59 @@ describe("floor (date forecasts: nothing before the day of the forecast)", () =>
     const n = dist([3.4, 3.75, 4.1], { step: 0.1 });
     const same = dist([3.4, 3.75, 4.1], { step: 0.1, floor: undefined });
     for (const x of [2, 3, 3.4, 3.6, 4.1, 5]) assert.equal(cdf(same, x), cdf(n, x));
+  });
+});
+
+describe("extendEdges", () => {
+  const E = [10, 20, 30];
+
+  it("leaves the edges as they are when lo and hi are within them (a copy, not the same array)", () => {
+    const out = extendEdges(E, 12, 28);
+    assert.deepEqual(out, E);
+    assert.notEqual(out, E);
+    assert.deepEqual(extendEdges(E, 10, 30), E); // exactly at the ends: nothing to add
+  });
+
+  it("carries the edges on at their spacing out to lo and hi", () => {
+    assert.deepEqual(extendEdges(E, -5, 30), [-10, 0, 10, 20, 30]); // 15 below: two more, the last past lo
+    assert.deepEqual(extendEdges(E, 10, 50), [10, 20, 30, 40, 50]); // exactly two spacings: no extra one
+    assert.deepEqual(extendEdges(E, 9.9, 30.1), [0, 10, 20, 30, 40]); // a hair past an end: one more
+  });
+
+  it("goes by the median gap, so one wide outer bin doesn't stretch the spacing", () => {
+    assert.deepEqual(extendEdges([0, 1, 2, 3, 13], -2, 15), [-2, -1, 0, 1, 2, 3, 13, 14, 15]);
+    // Gaps 1, 2, 3, 10: the lower middle one, 2.
+    assert.deepEqual(extendEdges([0, 1, 3, 6, 16], -1, 16), [-2, 0, 1, 3, 6, 16]);
+  });
+
+  it("keeps decimal edges clean (no 4.305000000000001)", () => {
+    assert.deepEqual(extendEdges([4.105, 4.125, 4.145], 4.05, 4.2), [4.045, 4.065, 4.085, 4.105, 4.125, 4.145, 4.165, 4.185, 4.205]);
+  });
+
+  it("spaces them wider past MAX_EXTRA_EDGES on a side", () => {
+    const out = extendEdges([0, 1], -1000, 1);
+    assert.equal(out.length, MAX_EXTRA_EDGES + 2);
+    assert.equal(out[0], -1000);
+    near(out[1] - out[0], 10);
+    assert.deepEqual(out.slice(-3), [-10, 0, 1]);
+    assert.equal(extendEdges([0, 1], 0, 1e9).length, MAX_EXTRA_EDGES + 2);
+  });
+
+  it("leaves out edges below the lowest possible value and at or above the highest", () => {
+    assert.deepEqual(extendEdges(E, -25, 30, { min: 0 }), [0, 10, 20, 30]); // 0 is possible, -10 and -20 aren't
+    assert.deepEqual(extendEdges(E, 10, 55, { max: 50 }), [10, 20, 30, 40]); // everything is at most 50
+    assert.deepEqual(extendEdges(E, -25, 55, { min: 0, max: 50 }), [0, 10, 20, 30, 40]);
+  });
+
+  it("can't tell a spacing from fewer than two distinct edges, or from no finite target", () => {
+    assert.deepEqual(extendEdges([5], -100, 100), [5]);
+    assert.deepEqual(extendEdges([], -100, 100), []);
+    assert.deepEqual(extendEdges([5, 5], -100, 100), [5, 5]);
+    assert.deepEqual(extendEdges(E, -Infinity, 40), E);
+    assert.deepEqual(extendEdges(E, 0, NaN), E);
+  });
+
+  it("adds nothing when lo is above hi (both inside)", () => {
+    assert.deepEqual(extendEdges(E, 25, 15), E);
   });
 });

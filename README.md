@@ -175,7 +175,10 @@ possible values).
   Late forecasts are left out, as for yes/no.
 - **You vs the market**: the ranked probability score (RPS), the mean of `(F(e) − [answer ≤ e])²` over the
   market's own range edges where it was between 1% and 99%, for you and for the market. Lower is better;
-  time-weighted like Brier.
+  time-weighted like Brier. When your 10% or 90% point or the answer is past the market's ends, the edges
+  carry on at the market's usual spacing out to them (at most 100 more on a side), with the market keeping
+  the chance it gave at its end edge. So a forecast far from the answer is scored for how far off it is,
+  even where the market's edges don't reach.
 - The `## Review` on resolution says where the answer fell in your forecast and both scores.
 
 The chart draws your median with your 50% and 80% ranges shaded, the market's median and 80% range dashed,
@@ -373,7 +376,8 @@ the answer could be known; for a date ladder, that's a week before the earliest 
 Then you see:
 - the answer, and whether your 80% and 50% ranges held it;
 - the market's median and 80% range that day, rebuilt from each market's daily prices;
-- your score against it (RPS at the market's edges, lower is better).
+- your score against it (RPS at the market's edges, carried on past them as for real forecasts; lower is
+  better).
 
 The line at the top counts how often your 80% ranges held the answer (aim for 8 in 10) and your record
 against the market. After five answers, a table shows where answers fell within your ranges: many at the

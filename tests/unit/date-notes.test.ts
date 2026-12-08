@@ -363,10 +363,13 @@ describe("scoring a date forecast", () => {
     const f = dt({ status: "resolved", result_date: "2027-04-12", resolved_at: "2027-04-13 09:00", market: "polymarket:x",
       history: [`2026-12-07 10:00 · q 2027-02-15 / 2027-05-01 / 2027-10-01 · ${MKT_LINE}`] });
     const s = scoreNumeric(f, "latest")!;
-    // Happened Apr 12: not by Dec 31 or Mar 31, by Jun 30.
+    // Happened Apr 12: not by Dec 31 or Mar 31, by Jun 30. Your 90% date (Oct 1) is past the last deadline,
+    // so two more cut-offs at the market's usual spacing (90 days): Sep 28 and Dec 27, both after Apr 12.
+    // Past its last deadline the market stays at 55%.
     const d = distOf(f);
-    const you = ((cdf(d, MKT.edges[0]) - 0) ** 2 + (cdf(d, MKT.edges[1]) - 0) ** 2 + (cdf(d, MKT.edges[2]) - 1) ** 2) / 3;
-    const market = (0.08 ** 2 + 0.31 ** 2 + 0.45 ** 2) / 3;
+    const extra = [MKT.edges[2] + 90, MKT.edges[2] + 180];
+    const you = (cdf(d, MKT.edges[0]) ** 2 + cdf(d, MKT.edges[1]) ** 2 + [MKT.edges[2], ...extra].reduce((a, e) => a + (cdf(d, e) - 1) ** 2, 0)) / 5;
+    const market = (0.08 ** 2 + 0.31 ** 2 + 3 * 0.45 ** 2) / 5;
     assert.ok(Math.abs(s.you! - you) < 1e-12);
     assert.ok(Math.abs(s.market! - market) < 1e-12);
     assert.equal(s.in80, 1);

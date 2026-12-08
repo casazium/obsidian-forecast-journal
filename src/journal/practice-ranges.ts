@@ -4,9 +4,9 @@ import { MarketSpec, priceOf } from "../types";
 import { dateMarketEnded, dateResolution, polymarketDateTitle } from "./date-markets";
 import { etDay, fmtDate, isoOf } from "./dates";
 import { lookupDateRange, lookupRange, specToString } from "./markets";
-import { Dist, LEVELS_3, NumericResult, cdf, central, inRange, pit, pitHistogram, rps } from "./numeric";
+import { Dist, LEVELS_3, NumericResult, central, inRange, pit, pitHistogram } from "./numeric";
 import { MarketCdf, RangeMarket, RangeSource, liveEdges, marketCdf, marketQuantile, polymarketIntervals, rangeResolution, readable } from "./numeric-markets";
-import { Coverage, coverage } from "./numeric-scoring";
+import { Coverage, coverage, marketRps } from "./numeric-scoring";
 import { Scale, fmtX, isDateScale, marketX, rangeText, resultText } from "./scale";
 import { parseDatePoints, parsePoints, roundTo } from "./numeric-form";
 import { BENCHMARK_DAYS } from "./practice";
@@ -341,7 +341,7 @@ export function practiceDist(r: RangePracticeRecord): Dist {
 }
 
 export interface RangeScore {
-  /** RPS at the market's edges (lower is better), when there's a reading and the answer decides every edge. */
+  /** RPS against the market (lower is better; see `marketRps`), when there's a reading and the answer decides an edge. */
   you?: number;
   market?: number;
   /** Your 80% and 50% ranges held the answer (undefined when a range result straddles an edge). */
@@ -354,12 +354,8 @@ export function scoreRangePractice(r: RangePracticeRecord): RangeScore {
   const d = practiceDist(r);
   const [l80, h80] = central(0.8), [l50, h50] = central(0.5);
   const out: RangeScore = { in80: inRange(d, r.result, l80, h80), in50: inRange(d, r.result, l50, h50), pit: pit(d, r.result) };
-  if (r.mkt?.edges.length) {
-    const cum = new Map(r.mkt.edges.map((e, i) => [e, r.mkt!.cum[i]]));
-    const you = rps((e) => cdf(d, e), r.mkt.edges, r.result);
-    const market = rps((e) => cum.get(e)!, r.mkt.edges, r.result);
-    if (you !== undefined && market !== undefined) { out.you = you; out.market = market; }
-  }
+  const vs = r.mkt ? marketRps(d, r.mkt, r.result) : undefined;
+  if (vs) { out.you = vs.you; out.market = vs.market; }
   return out;
 }
 

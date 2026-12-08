@@ -9,12 +9,12 @@ import {
 import {
   createNumeric, listNumeric, marketMedian, numericForFile, rangeText, resolveNumeric, resultText, reviewLines, updateNumeric,
 } from "../../src/journal/numeric-store";
-import { isLateNumeric, marketInRange, pointRps, scoreNumeric, summarizeNumeric } from "../../src/journal/numeric-scoring";
+import { isLateNumeric, marketInRange, marketRps, pointRps, scoreNumeric, summarizeNumeric } from "../../src/journal/numeric-scoring";
 import { numericAttention } from "../../src/journal/attention";
 import { checkAllResolutions } from "../../src/journal/resolver";
 import { fromFrontmatter } from "../../src/journal/schema";
 import { forecastForFile, listForecasts, setExcluded, setResolves } from "../../src/journal/store";
-import { LEVELS_3, LEVELS_5, cdf } from "../../src/journal/numeric";
+import { LEVELS_3, LEVELS_5, cdf, rps } from "../../src/journal/numeric";
 
 afterEach(() => { __setRequestHandler(null); Notice.log.length = 0; mock.timers.reset(); });
 
@@ -415,10 +415,14 @@ describe("numeric scoring", () => {
     const f = resolved({ history: ["2026-12-01 10:00 · q 3 / 3.5 / 4 · mkt 3.55:30% 3.65:45% 3.75:60%", "2026-12-06 10:00 · q 3.4 / 3.7 / 4.1 · mkt 3.55:10% 3.65:40% 3.75:85%"] });
     const [p1, p2] = f.history;
     const r1 = pointRps(f, p1, { value: 3.7 })!, r2 = pointRps(f, p2, { value: 3.7 })!;
-    // Market at the second point: edges 3.55 (0), 3.65 (0), 3.75 (1).
-    near(r2.market, (0.1 ** 2 + 0.4 ** 2 + 0.15 ** 2) / 3);
+    // Market at the second point: edges 3.55 (0), 3.65 (0), 3.75 (1), carried on 0.1 apart out to your 10%
+    // point (3.4): 3.45 and 3.35 (0), and your 90% point (4.1): 3.85 to 4.15 (1). Past its ends the market
+    // stays at 10% and 85%.
+    const below = [3.35, 3.45], above = [3.85, 3.95, 4.05, 4.15];
+    near(r2.market, (2 * 0.1 ** 2 + 0.1 ** 2 + 0.4 ** 2 + 0.15 ** 2 + 4 * 0.15 ** 2) / 9);
     const d = distOf(f, p2.qs);
-    near(r2.you, (cdf(d, 3.55) ** 2 + cdf(d, 3.65) ** 2 + (cdf(d, 3.75) - 1) ** 2) / 3);
+    const sq = (es: number[], o: number) => es.reduce((a, e) => a + (cdf(d, e) - o) ** 2, 0);
+    near(r2.you, (sq([...below, 3.55, 3.65], 0) + sq([3.75, ...above], 1)) / 9);
     const latest = scoreNumeric(f, "latest")!;
     near(latest.you, r2.you);
     near(latest.market, r2.market);
@@ -494,6 +498,78 @@ describe("numeric scoring", () => {
     const f = num({ quantiles: [3.5, 3.7, 3.9] });
     near(marketInRange(f, { edges: [3.45, 3.95], cum: [0.1, 0.8] }), 0.7);
     assert.equal(marketInRange(f, { edges: [3.65], cum: [0.5] }), undefined);
+  });
+});
+
+describe("marketRps: scoring past the market's ends", () => {
+  const d3 = (qs: number[], extra = {}) => ({ qs, levels: LEVELS_3, step: 0.01, ...extra });
+  // US gas prices, July 2026: Kalshi's ladder a week out ran from 4.105 to 4.505; the answer was 4.106.
+  const GAS = {
+    edges: [4.105, 4.125, 4.145, 4.165, 4.185, 4.205, 4.225, 4.245, 4.265, 4.285, 4.305, 4.405, 4.505],
+    cum: [0.015, 0.035, 0.085, 0.115, 0.195, 0.29, 0.415, 0.55, 0.705, 0.805, 0.84, 0.965, 0.985],
+  };
+  const ANS = { value: 4.106 };
+
+  it("doesn't let a range far below the market's beat it (the gas-price case)", () => {
+    const far = marketRps(d3([3, 3.2, 3.4]), GAS, ANS)!;
+    assert.ok(far.you > far.market, `${far.you} > ${far.market}`);
+    // At the market's own edges alone, the far-off range would have won.
+    const own = rps((e) => cdf(d3([3, 3.2, 3.4]), e), GAS.edges, ANS)!;
+    assert.ok(own < rps((e) => GAS.cum[GAS.edges.indexOf(e)], GAS.edges, ANS)!);
+  });
+
+  it("still lets a close range beat the market, and scores further off worse", () => {
+    const close = marketRps(d3([4.0, 4.1, 4.2]), GAS, ANS)!;
+    assert.ok(close.you < close.market);
+    const offs = [[3.9, 4.0, 4.1], [3.5, 3.6, 3.7], [3, 3.2, 3.4], [2, 2.2, 2.4]].map((qs) => marketRps(d3(qs), GAS, ANS)!.you);
+    for (let i = 1; i < offs.length; i++) assert.ok(offs[i] > offs[i - 1], `${offs[i]} > ${offs[i - 1]}`);
+  });
+
+  it("is the plain RPS at the market's edges when you and the answer are within them", () => {
+    const d = d3([4.15, 4.2, 4.3]);
+    const r = { value: 4.2 };
+    const got = marketRps(d, GAS, r)!;
+    near(got.you, rps((e) => cdf(d, e), GAS.edges, r)!);
+    near(got.market, rps((e) => GAS.cum[GAS.edges.indexOf(e)], GAS.edges, r)!);
+  });
+
+  it("charges the market for an answer past its end, at the chance it gave there", () => {
+    const M = { edges: [10, 20, 30], cum: [0.2, 0.5, 0.9] };
+    const d = d3([42, 50, 58]);
+    const got = marketRps(d, M, { value: 50 })!;
+    // Edges carried on to 60 (past your 90% point, 58). The market stays at 90% past 30: wrong at 40 (the
+    // answer is above it), right at 50 and 60.
+    const edges = [10, 20, 30, 40, 50, 60];
+    const mk = (e: number) => (e <= 30 ? M.cum[M.edges.indexOf(e)] : 0.9);
+    near(got.market, rps(mk, edges, { value: 50 })!);
+    near(got.you, rps((e) => cdf(d, e), edges, { value: 50 })!);
+    assert.ok(got.you < got.market);
+  });
+
+  it("doesn't go below the lowest possible value", () => {
+    const M = { edges: [10, 20, 30], cum: [0.2, 0.5, 0.9] };
+    const d = d3([-40, 0, 5], { min: 0 });
+    const withMin = marketRps(d, M, { value: 15 })!;
+    near(withMin.you, rps((e) => cdf(d, e), [0, 10, 20, 30], { value: 15 })!);
+    near(withMin.market, rps((e) => (e < 10 ? 0.2 : M.cum[M.edges.indexOf(e)]), [0, 10, 20, 30], { value: 15 })!);
+  });
+
+  it("doesn't carry on a market with a single edge (no spacing to go by)", () => {
+    const M = { edges: [20], cum: [0.3] };
+    const d = d3([50, 60, 70]);
+    const got = marketRps(d, M, { value: 65 })!;
+    near(got.you, cdf(d, 20) ** 2);
+    near(got.market, 0.09);
+  });
+
+  it("skips edges a range answer runs across, and is undefined when that's all of them", () => {
+    const M = { edges: [10, 20, 30], cum: [0.2, 0.5, 0.9] };
+    const d = d3([5, 15, 25]);
+    // Not by 30 (lo 31): 10, 20, 30 and your 10% point's extra edge (0) are decided; nothing above 30 is.
+    const got = marketRps(d, M, { lo: 31 })!;
+    near(got.market, rps((e) => (e < 10 ? 0.2 : M.cum[M.edges.indexOf(e)]), [0, 10, 20, 30], { lo: 31 })!);
+    assert.equal(marketRps(d3([12, 15, 18]), { edges: [15], cum: [0.5] }, { lo: 10, hi: 20 }), undefined);
+    assert.equal(marketRps(d, { edges: [], cum: [] }, { value: 1 }), undefined);
   });
 });
 
