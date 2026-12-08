@@ -10,7 +10,8 @@ import { marketMedianText } from "./scale";
 import { InlineHost } from "./inline";
 import { NewForecastModal, ResolveForecastModal, UpdateForecastModal } from "./modals";
 import { linkProblem } from "./link";
-import { LinkForecastModal } from "./link-modal";
+import { LinkForecastModal, NumericLinkModal } from "./link-modal";
+import { numericLinkProblem } from "./link-numeric";
 import { ResolverHost, checkAllResolutions } from "./resolver";
 import { CHANCE_LOG, CalibrationBin, SPARSE_BIN, ScoringMode, Summary, ownPoints, summarize } from "./scoring";
 import { Forecast, fmtPct, isDue, today, yourForecastText } from "./schema";
@@ -545,6 +546,7 @@ export class ForecastDashboard extends MarkdownRenderChild {
     }
     const notes: string[] = [];
     if (ns.excluded) notes.push(`${ns.excluded} excluded from stats.`);
+    if (ns.linkedLate) notes.push(`${ns.linkedLate} linked late (to their market less than ${days(this.host.lateDays())} before resolving): still counted against it.`);
     if (ns.late) notes.push(`${ns.late} late (first made less than ${days(this.host.lateDays())} before resolving): left out of your ranges, still counted against the market.`);
     if (ns.cover80.n > 0 && ns.cover80.n < 10) notes.push(`Only ${ns.cover80.n} resolved: too few to say much about your ranges yet.`);
     if (notes.length) root.createDiv({ cls: "fj-muted fj-note", text: notes.join(" ") });
@@ -577,6 +579,17 @@ export class ForecastDashboard extends MarkdownRenderChild {
           const file = this.fileFor(f);
           if (file) new NumericResolveModal(this.host, file, f).open();
         };
+        if (!f.market) {
+          const link = act.createEl("button", { text: "Link", cls: "fj-small" });
+          link.title = "Link this forecast to a market, to be compared with it from now on";
+          link.onclick = () => {
+            const file = this.fileFor(f);
+            if (!file) return;
+            const problem = numericLinkProblem(f, this.host.app.metadataCache.getFileCache(file)?.frontmatter ?? {});
+            if (problem) new Notice(problem);
+            else new NumericLinkModal(this.host, file, f).open();
+          };
+        }
       }
       stackOnPhones(table);
     }
@@ -595,6 +608,14 @@ export class ForecastDashboard extends MarkdownRenderChild {
         q.createEl("a", { text: f.question, cls: "fj-link" }).onclick = () => this.open(f.path);
         if (f.kind === "date") q.createSpan({ cls: "fj-chip", text: "date" });
         if (r.late) q.createSpan({ cls: "fj-chip fj-chip-muted", text: "late" });
+        if (r.marketFrom !== undefined && r.market !== undefined) {
+          q.createSpan({ cls: "fj-chip fj-chip-muted", text: `market since ${stamp(r.marketFrom).slice(0, 10)}` })
+            .setAttr("title", "Linked to its market after it was made: compared with the market only from then on");
+        }
+        if (r.linkedLate) {
+          q.createSpan({ cls: "fj-chip fj-chip-muted", text: "linked late" })
+            .setAttr("title", `Linked to its market less than ${days(this.host.lateDays())} before it resolved, when the answer was nearly known`);
+        }
         tr.createEl("td", { text: resultText(r.result, f), cls: "fj-num" });
         tr.createEl("td", { text: rangeText(f.qs, f) });
         tr.createEl("td", { text: r.in80 === undefined ? "—" : tw && r.points > 1 ? fmtPct(r.in80) : r.in80 >= 0.5 ? "yes" : "no", cls: "fj-num" });

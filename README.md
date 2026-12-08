@@ -179,8 +179,8 @@ possible values).
 - The `## Review` on resolution says where the answer fell in your forecast and both scores.
 
 The chart draws your median with your 50% and 80% ranges shaded, the market's median and 80% range dashed,
-and the answer once known. Number forecasts aren't available as inline `fc` forecasts, and can't be linked
-to a market later.
+and the answer once known. Number forecasts aren't available as inline `fc` forecasts. One made without a
+market can be linked to a range event later (see [Linking a forecast later](#linking-a-forecast-later)).
 
 ### Date forecasts
 
@@ -264,6 +264,15 @@ it now, and from then on you're compared with the market, as if you'd made it wi
   make another option Other, the window warns that it now stands for all of those, and offers to rename it.
   With no Other option, a win by any answer without an option (or by one added to the event later, or none
   of them winning) voids the forecast, and the window says so.
+- **Number and date forecasts**: look up a range event (numbers) or a date ladder (dates), the same kinds New
+  forecast takes. The window shows the event next to your question, with your chances and the market's,
+  stretch by stretch, and you tick that it asks your question. It warns when the market's unit isn't yours,
+  when your median is outside the market's 80% range (often the wrong event), and when a date market's last
+  deadline is before your 90% date (you're compared with it only up to its deadlines). Also refused:
+  events that have settled, a date ladder whose every deadline settled NO, one the market is already
+  all but sure of, and a date forecast whose 10% date has passed (update it first: your chances are read
+  from the day of the link, so dates before it can't hold any). What's written: `market`, `linked_at`, and a history point with your unchanged
+  points and the market's reading at that moment (no ```` ```market ```` block).
 - **Refused**: forecasts that are resolved, void or already linked; markets that have settled or closed
   (their price no longer moves) or have no price; events that have settled, or where several answers can win;
   notes with no dates (when you made the forecast is unknown); and notes with a `market` field that can't be
@@ -275,7 +284,9 @@ it now, and from then on you're compared with the market, as if you'd made it wi
   and losses, topics, the Resolved list, the review on resolution and the CSV's `your_brier_vs_market`) uses
   your score over the same time as the market's, from the link to resolution. Your own Brier still covers
   the forecast's whole life. The Resolved list marks such forecasts "market since" the date, and the link
-  isn't counted as one of your forecasts (nor as an update for the *Not updated* reminder).
+  isn't counted as one of your forecasts (nor as an update for the *Not updated* reminder). Number and date
+  forecasts work the same way: their ranked probability score against the market counts from the link, while
+  how often your ranges held the answer still covers the whole forecast. Their CSV has a `linked_at` column.
 - **Linked late**: a link made less than the late-forecast cutoff (a week by default) before the question
   resolves gets a warning, and is marked "linked late" in the Resolved list, since by then the answer is
   usually clear. Linking only the forecasts you expect to beat the market would flatter you, so it's worth

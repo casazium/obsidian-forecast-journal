@@ -14,7 +14,7 @@ const DAY = 86_400_000;
 /** A gap this big between your forecast and the market is worth a second look at the direction. */
 export const GAP_WARNING = 0.4;
 
-const present = (v: unknown) => v !== undefined && v !== null && !(typeof v === "string" && !v.trim());
+export const present = (v: unknown) => v !== undefined && v !== null && !(typeof v === "string" && !v.trim());
 
 /**
  * Why this forecast can't be linked, or undefined if it can. `fm` is the note's raw frontmatter, to catch
@@ -44,7 +44,7 @@ function daysUntil(date: string, now: number): number {
 }
 
 /** The late-link warning, if the forecast resolves within `lateDays` of now. */
-function lateWarning(f: Forecast, lateDays: number, now: number): string | undefined {
+export function lateWarning(f: { resolves?: string }, lateDays: number, now: number): string | undefined {
   if (!(lateDays > 0) || !f.resolves) return undefined;
   const d = daysUntil(f.resolves, now);
   if (d >= lateDays) return undefined;

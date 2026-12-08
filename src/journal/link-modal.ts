@@ -6,6 +6,13 @@ import {
   renamedOptions, sameQuestionLabel, suggestMapping,
 } from "./link";
 import { MarketInfo, describeMarket, lookup, lookupEvent, parseMarketInput, specToString } from "./markets";
+import { RangeRead, changedEvent, isStale, linkCheck, readCdf, readForLink, sameRangeLabel } from "./link-numeric";
+import { bucketRows } from "./numeric-form";
+import { describeRange } from "./numeric-markets";
+import { describeDates, renderBuckets } from "./numeric-modal";
+import { NumericForecast, distOf } from "./numeric-note";
+import { linkNumeric } from "./numeric-store";
+import { marketMedianText, rangeText } from "./scale";
 import { JournalHost } from "./modals";
 import { Forecast, fmtPct, yourForecastText } from "./schema";
 import { linkForecast } from "./store";
@@ -224,6 +231,132 @@ export class LinkForecastModal extends Modal {
         await linkForecast(this.app, this.file, { market: i.spec, marketP: i.p });
         new Notice(`Linked to the market (${fmtPct(i.p, 1)}; you're at ${fmtPct(this.f.forecast, 1)}). From now on you're compared with it.\n${i.title}`, 8000);
       }
+      this.onDone?.();
+      this.close();
+    } catch (e) {
+      this.errorEl.setText((e as Error).message);
+    } finally {
+      this.linkBtn.setDisabled(false);
+    }
+  }
+
+  onClose() { this.contentEl.empty(); }
+}
+
+/**
+ * Link a number or date forecast made without a market to a range event (numbers) or a date ladder
+ * (dates). Your points stay as they are; you're compared with the market from now on.
+ */
+export class NumericLinkModal extends Modal {
+  private marketInput = "";
+  private read: RangeRead | null = null;
+  private readAt = 0;
+  private confirmed = false;
+
+  private infoEl!: HTMLElement;
+  private bodyEl!: HTMLElement;
+  private warnEl!: HTMLElement;
+  private errorEl!: HTMLElement;
+  private linkBtn!: ButtonComponent;
+
+  constructor(private host: LinkHost, private file: TFile, private f: NumericForecast, private onDone?: () => void) { super(host.app); }
+
+  private get dates() { return this.f.kind === "date"; }
+
+  onOpen() {
+    const { contentEl } = this;
+    this.setTitle(this.dates ? "Link to a date market" : "Link to a range market");
+    contentEl.addClass("fj-modal");
+    contentEl.createEl("p", { text: this.f.question, cls: "fj-q" });
+    contentEl.createEl("p", {
+      cls: "fj-muted",
+      text: `You're at ${rangeText(this.f.qs, this.f)}. That stays as it is: from now on you're compared with the market, and the time before doesn't count against it.`,
+    });
+    new Setting(contentEl).setClass("fj-stack").setName("Event")
+      .setDesc(this.dates
+        ? "A Polymarket \"…by December 31?\" event or a Kalshi \"When will…?\" event: polymarket:slug, kalshi:EVENT, or its page link."
+        : "A Kalshi or Polymarket event of ranges or thresholds of one number: kalshi:EVENT, polymarket:slug, or its page link.")
+      .addText((t) => {
+        t.setPlaceholder(this.dates ? "polymarket:…-by-…" : "kalshi:KX…").onChange((v) => {
+          this.marketInput = v;
+          this.read = null; this.confirmed = false;
+          this.renderAll();
+        });
+        t.inputEl.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); void this.lookUp(); } });
+        t.inputEl.addClass("fj-wide");
+      })
+      .addButton((b) => b.setButtonText("Look up").onClick(() => void this.lookUp()));
+    this.infoEl = contentEl.createDiv({ cls: "fj-info" });
+    this.bodyEl = contentEl.createDiv();
+    this.warnEl = contentEl.createDiv({ cls: "fj-link-warnings" });
+    this.errorEl = contentEl.createDiv({ cls: "fj-error" });
+    new Setting(contentEl).addButton((b) => {
+      this.linkBtn = b;
+      b.setButtonText("Link").setCta().onClick(() => void this.submit());
+    });
+    this.renderAll();
+  }
+
+  private async lookUp(): Promise<boolean> {
+    this.infoEl.removeClass("fj-error");
+    this.infoEl.setText("Looking up…");
+    try {
+      this.read = await readForLink(this.f, this.marketInput, this.host.kalshiBase());
+      this.readAt = Date.now();
+      this.renderAll();
+      return true;
+    } catch (err) {
+      this.read = null;
+      this.renderAll();
+      this.infoEl.setText((err as Error).message);
+      this.infoEl.addClass("fj-error");
+      return false;
+    }
+  }
+
+  private renderAll() {
+    this.infoEl.removeClass("fj-error");
+    const r = this.read, c = readCdf(r);
+    const med = c ? marketMedianText(this.f, c) : undefined;
+    this.infoEl.setText(r ? `${this.dates ? describeDates(r.src) : describeRange(r.src, PROVIDER_NAME[r.src.spec.provider])}${med !== undefined ? ` · median ${med}` : ""}` : "");
+    this.bodyEl.empty();
+    if (r) {
+      const cmp = this.bodyEl.createDiv({ cls: "fj-link-compare" });
+      cmp.createDiv({ text: `Your question: ${this.f.question}` });
+      cmp.createDiv({ text: `${PROVIDER_NAME[r.src.spec.provider]}: ${r.src.title}` });
+      if (c) renderBuckets(this.bodyEl.createDiv({ cls: "fj-buckets-wrap" }), bucketRows(distOf(this.f, this.f.qs, Date.now()), this.f, c), false);
+      new Setting(this.bodyEl).setName("Same question").setDesc(sameRangeLabel(this.f))
+        .addToggle((t) => t.setValue(this.confirmed).onChange((v) => { this.confirmed = v; this.renderChecks(); }));
+    }
+    this.renderChecks();
+  }
+
+  private check() { return linkCheck(this.f, this.read, this.confirmed, this.host.lateDays()); }
+
+  private renderChecks() {
+    this.warnEl.empty();
+    const { problem, warnings } = this.check();
+    for (const w of warnings) this.warnEl.createDiv({ cls: "fj-link-warning", text: `⚠ ${w}` });
+    this.errorEl.setText(problem && this.read ? problem : "");
+    this.linkBtn?.setDisabled(!!problem);
+  }
+
+  private async submit() {
+    if (this.check().problem) { this.renderChecks(); return; }
+    this.linkBtn.setDisabled(true);
+    try {
+      if (isStale(this.readAt)) {
+        const before = this.read!;
+        if (!(await this.lookUp())) return;
+        const changed = changedEvent(before, this.read!);
+        if (changed) { this.errorEl.setText(changed); return; }
+        const p = this.check().problem;
+        if (p) { this.errorEl.setText(p); return; }
+      }
+      const r = this.read!, c = readCdf(r)!;
+      await linkNumeric(this.app, this.file, { market: r.src.spec, mkt: c });
+      const med = marketMedianText(this.f, c);
+      new Notice(`Linked to the market${med !== undefined ? ` (median ${med}; you're at ${rangeText(this.f.qs, this.f)})` : ""}. From now on you're compared with it.\n${r.src.title}`, 8000);
       this.onDone?.();
       this.close();
     } catch (e) {

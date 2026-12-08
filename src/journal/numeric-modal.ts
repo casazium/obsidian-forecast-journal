@@ -25,7 +25,7 @@ const DATE_SCALE: Scale = { kind: "date", unit: "", step: 1 };
 const LOOKUP_FRESH_MS = 60_000;
 
 /** A range event read now, as its CDF at the given step; throws with a message if it can't be read as one number. */
-async function readRange(host: JournalHost, input: string, step?: number): Promise<{ src: RangeSource; cdf: MarketCdf }> {
+export async function readRange(host: JournalHost, input: string, step?: number): Promise<{ src: RangeSource; cdf: MarketCdf }> {
   const parsed = parseMarketInput(input);
   if (typeof parsed === "string") throw new Error(parsed);
   const src = await lookupRange(parsed, host.kalshiBase());
@@ -35,7 +35,7 @@ async function readRange(host: JournalHost, input: string, step?: number): Promi
 }
 
 /** A date ladder read now, as its CDF; throws with a message if it isn't one. */
-async function readDates(host: JournalHost, input: string): Promise<{ src: RangeSource; cdf: MarketCdf }> {
+export async function readDates(host: JournalHost, input: string): Promise<{ src: RangeSource; cdf: MarketCdf }> {
   const parsed = parseMarketInput(input);
   if (typeof parsed === "string") throw new Error(parsed);
   const src = await lookupDateRange(parsed, host.kalshiBase());
@@ -45,7 +45,7 @@ async function readDates(host: JournalHost, input: string): Promise<{ src: Range
 }
 
 /** "Polymarket event: GPT-6 released by…? · 4 deadlines trading · last Dec 31, 2027" (and what was left out as stale). */
-function describeDates(src: RangeSource): string {
+export function describeDates(src: RangeSource): string {
   const n = src.markets.filter((m) => m.state === "open" && m.p !== undefined).length;
   const end = src.endDate ? dayOf(src.endDate) : undefined;
   const last = end !== undefined ? ` · last deadline ${fmtDate(end)}` : "";
@@ -54,7 +54,7 @@ function describeDates(src: RangeSource): string {
 }
 
 /** The "you vs the market" table under the points. */
-function renderBuckets(el: HTMLElement, rows: BucketRow[] | string | undefined, blind: boolean) {
+export function renderBuckets(el: HTMLElement, rows: BucketRow[] | string | undefined, blind: boolean) {
   el.empty();
   if (rows === undefined) return;
   if (typeof rows === "string") { el.createDiv({ cls: "fj-muted", text: rows }); return; }

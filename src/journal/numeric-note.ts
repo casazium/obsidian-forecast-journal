@@ -18,6 +18,7 @@ import { parseMarketField, truthy } from "./schema";
  *   quantiles: [3.4, 3.75, 4.1]             # your 10% / 50% / 90% points (or 10/25/50/75/90)
  *   quantiles_initial: [3.3, 3.7, 4.2]
  *   market: kalshi:KXCPIYOY-26NOV           # optional: a range event
+ *   linked_at: 2026-12-04 09:30             # linked to it after the forecast was made: compared with it from then
  *   status: open | resolved | void
  *   result_value: 3.7                       # once known
  *   result_range: [66, 67]                  # or the range it's known to be in (either end may be empty)
@@ -77,6 +78,11 @@ export interface NumericForecast {
   source?: string;
   excluded: boolean;
   blind?: boolean;
+  /**
+   * ms; from `linked_at`, set when the forecast was linked to its market after it was made. A history point
+   * at that minute pairs your forecast then with the market's first reading; it isn't a forecast you made.
+   */
+  linkedAt?: number;
   /** Every committed point, oldest first. Never empty. */
   history: NumericPoint[];
 }
@@ -219,11 +225,13 @@ export function numericFromFrontmatter(path: string, basename: string, fm: Recor
     history = [{ t, qs }];
   }
   const market = parseMarketField(fm.market, undefined);
+  const linked = !!market && market.provider !== "manifold";
+  const linkedAt = linked ? parseStamp(str(fm.linked_at) ?? "") : undefined;
   return {
     kind,
     path, basename,
     question: str(fm.question) ?? basename,
-    ...(market && market.provider !== "manifold" ? { market: { provider: market.provider, id: market.id } } : {}),
+    ...(linked ? { market: { provider: market.provider, id: market.id } } : {}),
     unit: dates ? "" : str(fm.value_unit)?.trim() ?? "",
     step,
     ...(min !== undefined ? { min } : {}),
@@ -239,6 +247,7 @@ export function numericFromFrontmatter(path: string, basename: string, fm: Recor
     source: str(fm.resolution_source),
     excluded: truthy(fm.exclude_from_stats),
     ...(truthy(fm.blind) ? { blind: true } : {}),
+    ...(linkedAt !== undefined ? { linkedAt } : {}),
     history,
   };
 }
@@ -251,3 +260,19 @@ export const distOf = (f: NumericForecast, qs: number[] = f.qs, t: number = f.hi
   qs, levels: f.levels, step: f.step, ...(f.min !== undefined ? { min: f.min } : {}), ...(f.max !== undefined ? { max: f.max } : {}),
   ...(f.kind === "date" && t > 0 ? { floor: localDay(t) - 0.5 } : {}),
 });
+
+/**
+ * Index into `h` (oldest first) of the point written when the forecast was linked to its market later, or
+ * -1: the first point with a market reading, at `linkedAt`, after one of yours. It isn't a forecast you made.
+ */
+export function numericLinkPoint(f: NumericForecast, h: NumericPoint[] = f.history): number {
+  if (f.linkedAt === undefined) return -1;
+  const i = h.findIndex((pt) => pt.mkt !== undefined);
+  return i > 0 && h[i].t === f.linkedAt ? i : -1;
+}
+
+/** Your forecasts, oldest first, without the point written when it was linked later. */
+export function ownNumericPoints(f: NumericForecast, h: NumericPoint[] = f.history): NumericPoint[] {
+  const k = numericLinkPoint(f, h);
+  return k < 0 ? h : h.filter((_, i) => i !== k);
+}

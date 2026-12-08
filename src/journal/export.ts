@@ -4,7 +4,7 @@ import { specToString } from "./markets";
 import { Forecast, outcomeText, today } from "./schema";
 import { ScoringMode, ownPoints, scoreOne } from "./scoring";
 import { toCsv } from "./csv";
-import { NumericForecast } from "./numeric-note";
+import { NumericForecast, ownNumericPoints } from "./numeric-note";
 import { scoreNumeric } from "./numeric-scoring";
 import { cellX, marketMedian } from "./scale";
 import { clean } from "./numeric";
@@ -59,7 +59,7 @@ export function historyTable(all: Forecast[]): (string | number | undefined)[][]
 export const NUMERIC_COLUMNS = [
   "question", "file", "topic", "market", "status", "kind", "unit", "step", "min", "max", "levels", "quantiles", "quantiles_initial",
   "created", "resolves", "resolved", "result_value", "result_low", "result_high", "updates", "in_80", "in_50", "pit",
-  "your_rps", "market_rps", "excluded", "blind",
+  "your_rps", "market_rps", "excluded", "blind", "linked_at",
 ] as const;
 
 export const NUMERIC_HISTORY_COLUMNS = ["question", "file", "time", "quantiles", "market_median"] as const;
@@ -75,7 +75,8 @@ const one = (f: NumericForecast, x: number | undefined) => (x === undefined ? un
  * 0.9"), `quantiles` the points at them (dates as YYYY-MM-DD, with the result in `result_value` /
  * `result_low` / `result_high` the same way; a date forecast has no unit or step). `in_80` / `in_50` say whether the answer was inside your 80% and 50% ranges (1 / 0, or
  * the share of the time in the time-weighted mode), `pit` where it fell in your latest forecast (0–1), and
- * `your_rps` / `market_rps` the ranked probability scores against the market.
+ * `your_rps` / `market_rps` the ranked probability scores against the market (since `linked_at`, if it was
+ * linked to its market after it was made). `updates` counts your forecasts, not the point written at the link.
  */
 export function numericTable(all: NumericForecast[], mode: ScoringMode): (string | number | undefined)[][] {
   const rows = [...all].sort((a, b) => (a.created ?? "").localeCompare(b.created ?? "") || a.path.localeCompare(b.path)).map((f) => {
@@ -86,8 +87,8 @@ export function numericTable(all: NumericForecast[], mode: ScoringMode): (string
       f.kind === "date" ? undefined : f.step, f.min, f.max,
       nums(f.levels), pts(f, f.qs), pts(f, f.qsInitial), f.created, f.resolves, f.resolvedOn,
       one(f, r && "value" in r ? r.value : undefined), one(f, r && !("value" in r) ? r.lo : undefined), one(f, r && !("value" in r) ? r.hi : undefined),
-      f.history.filter((h) => h.t > 0).length, p4(s?.in80), p4(s?.in50), p4(s?.pit), p4(s?.you), p4(s?.market),
-      f.excluded ? "yes" : "", f.blind ? "yes" : "",
+      ownNumericPoints(f).filter((h) => h.t > 0).length, p4(s?.in80), p4(s?.in50), p4(s?.pit), p4(s?.you), p4(s?.market),
+      f.excluded ? "yes" : "", f.blind ? "yes" : "", f.linkedAt !== undefined ? stamp(f.linkedAt) : undefined,
     ];
   });
   return [[...NUMERIC_COLUMNS], ...rows];

@@ -13,6 +13,8 @@ import { eventLinkProblem, mappingChoices, mappingProblem, marketProblem, sugges
 import { detectKind } from "../src/detect";
 import { gammaEventQuote, kalshiEventQuote, shownAnswers } from "../src/event-quote";
 import { fetchDescription, fetchQuestion, marketBefore } from "../src/journal/practice";
+import { linkCheck, readCdf, readForLink } from "../src/journal/link-numeric";
+import { numericFromFrontmatter } from "../src/journal/numeric-note";
 
 const KB = "https://api.elections.kalshi.com/trade-api/v2";
 const eq = (name: string, got: unknown, want: unknown) => assert.deepEqual(got, want, name);
@@ -353,5 +355,35 @@ describe("live market APIs", { timeout: 120_000 }, () => {
     console.log(`   polymarket: read ${read} of ${tried} candidate events`);
     assert.ok(read >= 1, "at least one Polymarket \"by\" event reads as a date ladder");
     eq("a one-winner Polymarket event was refused", refusedNeg, true);
+  });
+  it("linking number and date forecasts later: reading real events through the Link window's steps", async () => {
+    console.log("— live: linking number and date forecasts");
+    const today = isoOf(Math.floor(Date.now() / 86_400_000));
+    // A number forecast at the market's own 10/50/90 points: accepted, with no warning about the median.
+    const kev = (await fetch(`${KB}/events?series_ticker=KXCPIYOY&status=open&limit=10`).then((r) => r.json())).events as { event_ticker: string }[];
+    let linkedNumber = false;
+    for (const e of kev) {
+      const probe = numericFromFrontmatter("x.md", "x", { type: "forecast", kind: "number", value_unit: "%", value_step: 0.1, quantiles: [1, 2, 3], created: today, status: "open" })!;
+      const r = await readForLink(probe, `kalshi:${e.event_ticker}`, KB);
+      const c = readCdf(r);
+      if (!c || c.edges.length < 2 || c.cum[0] > 0.1 || c.cum[c.cum.length - 1] < 0.9) continue;
+      const q = [0.1, 0.5, 0.9].map((p) => Math.round(marketQuantile(c, p) * 10) / 10);
+      if (!(q[0] <= q[1] && q[1] <= q[2])) continue;
+      const f = numericFromFrontmatter("x.md", "x", { type: "forecast", kind: "number", value_unit: "%", value_step: 0.1, quantiles: q, created: today, status: "open" })!;
+      const check = linkCheck(f, r, true, 0);
+      console.log(`   kalshi: ${e.event_ticker} at ${q.join(" / ")}:`, check);
+      eq("a CPI event at the market's points links cleanly", check, { warnings: [] });
+      eq("unconfirmed is stopped", linkCheck(f, r, false, 0).problem, "Check that the event asks the same question first.");
+      linkedNumber = true;
+      break;
+    }
+    assert.ok(linkedNumber, "some open KXCPIYOY event reads with its range inside 10–90%");
+
+    // A date forecast after today: KXFUSION reads through the window's steps, and a CPI event is refused for it.
+    const later = numericFromFrontmatter("x.md", "x", { type: "forecast", kind: "date", quantiles: ["2028-01-01", "2032-01-01", "2040-01-01"], created: today, status: "open" })!;
+    const fus = await readForLink(later, "kalshi:KXFUSION", KB);
+    eq("KXFUSION reads as a date ladder", [fus.src.kind, readCdf(fus)?.openTop], ["ladder", true]);
+    eq("KXFUSION can be linked", linkCheck(later, fus, true, 0).problem, undefined);
+    await assert.rejects(readForLink(later, `kalshi:${kev[0].event_ticker}`, KB), /Not every market|Only one market/);
   });
 });

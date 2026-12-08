@@ -5,8 +5,9 @@ import { isoOf } from "./dates";
 import { NumericResult, clean, quantileProblem } from "./numeric";
 import { MarketCdf, liveEdges } from "./numeric-markets";
 import { Scale, marketMedianText, rangeText, resultText } from "./scale";
-import { NumericForecast, NumericPoint, formatNumericPoint, numericFromFrontmatter } from "./numeric-note";
+import { NumericForecast, NumericPoint, formatNumericPoint, numericFromFrontmatter, ownNumericPoints } from "./numeric-note";
 import { pointRps, scoreNumeric } from "./numeric-scoring";
+import { numericLinkProblem } from "./link-numeric";
 import { specToString } from "./markets";
 import { nowStamp, today } from "./schema";
 import { appendReview, appendToSection, plural, sanitizeName, uniquePath, verdict } from "./store";
@@ -146,6 +147,35 @@ export async function updateNumeric(app: App, file: TFile, qsIn: number[], mktIn
   await appendToSection(app, file, "## Log", logLine("updated", qs, f, mkt, note));
 }
 
+/**
+ * Link a number or date forecast made without a market to a range event or date ladder now. Your points
+ * don't change: a history point is added with them and the market's reading (`mkt`, at the forecast's
+ * step), and `linked_at` (the same minute) marks where you start being compared with the market. `blind`
+ * is removed. Throws if the forecast can't be linked or the market has no live reading.
+ */
+export async function linkNumeric(app: App, file: TFile, d: { market: MarketSpec; mkt: MarketCdf | undefined }, now = Date.now()): Promise<void> {
+  const fmNow = app.metadataCache.getFileCache(file)?.frontmatter;
+  const f = numericFromFrontmatter(file.path, file.basename, fmNow);
+  if (!f) throw new Error("Not a number or date forecast.");
+  const problem = numericLinkProblem(f, fmNow!, now);
+  if (problem) throw new Error(problem);
+  if (d.market.provider === "manifold") throw new Error(`Manifold questions can't back a ${f.kind} forecast.`);
+  const mkt = mktPart(d.mkt);
+  if (!mkt) throw new Error("The market has no reading to link with.");
+  const dates = f.kind === "date";
+  // numericLinkProblem made sure there's dated history. Never before your last forecast.
+  const prior = f.history.filter((h) => h.t > 0);
+  const t = Math.max(now, ...prior.map((h) => h.t));
+  const spec = specToString({ provider: d.market.provider, id: d.market.id });
+  await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+    fm.market = spec;
+    delete fm.blind;
+    fm.linked_at = stamp(t);
+    fm.history = [...prior.map((h) => formatNumericPoint(h, dates)), formatNumericPoint({ t, qs: f.qs, mkt }, dates)];
+  });
+  await appendToSection(app, file, "## Log", logLine(`linked to ${spec}`, f.qs, f, mkt, undefined, stamp(t)));
+}
+
 /** Resolve a numeric forecast to its answer (or the range it's known to lie in), or void it. */
 export async function resolveNumeric(app: App, file: TFile, r: NumericResult | "void", source: string, now = Date.now()) {
   const f = numericForFile(app, file);
@@ -199,8 +229,16 @@ export function reviewLines(f: NumericForecast): string[] {
   }
   const lr = pointRps(f, last, r);
   if (lr) lines.push(`- Against the market, last forecast (ranked probability score, lower is better): you ${lr.you.toFixed(3)} · market ${lr.market.toFixed(3)}.${verdict(lr.you, lr.market)}`);
-  if (h.length > 1 && time.market !== undefined) {
-    lines.push(`- Averaged over time (${plural(h.length, "forecast")}, each counted for as long as it stood): you ${time.you!.toFixed(3)} · market ${time.market.toFixed(3)}.${verdict(time.you!, time.market)}`);
+  const own = ownNumericPoints(f, h).length;
+  if (time.market !== undefined && time.marketFrom !== undefined) {
+    // Linked later: only the time since the link counts against the market (said even with one reading, so it's clear).
+    if (h.filter((pt) => pt.mkt).length > 1) {
+      lines.push(`- Against the market since it was linked on ${stamp(time.marketFrom).slice(0, 10)}, averaged over time: you ${time.you!.toFixed(3)} · market ${time.market.toFixed(3)}.${verdict(time.you!, time.market)}`);
+    } else {
+      lines.push(`- Linked to the market on ${stamp(time.marketFrom).slice(0, 10)}: the time before doesn't count against it.`);
+    }
+  } else if (own > 1 && time.market !== undefined) {
+    lines.push(`- Averaged over time (${plural(own, "forecast")}, each counted for as long as it stood): you ${time.you!.toFixed(3)} · market ${time.market.toFixed(3)}.${verdict(time.you!, time.market)}`);
   }
   return lines;
 }

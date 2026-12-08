@@ -1,7 +1,7 @@
 import { Forecast, fmtPct } from "./schema";
 import { biggestMove } from "./events";
 import { ownPoints } from "./scoring";
-import { NumericForecast } from "./numeric-note";
+import { NumericForecast, ownNumericPoints } from "./numeric-note";
 import { marketInRange } from "./numeric-scoring";
 import { dayOf, fmtDate } from "./dates";
 
@@ -165,7 +165,9 @@ export function numericAttention(
           });
         }
       }
-      staleReason(reasons, last.t, now, s);
+      // The point written at a link isn't an update of yours.
+      const own = ownNumericPoints(f);
+      staleReason(reasons, own[own.length - 1]?.t, now, s);
     }
     if (reasons.length) items.push({ f, reasons: sortReasons(reasons) });
   }

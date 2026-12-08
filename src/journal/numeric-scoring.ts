@@ -1,6 +1,6 @@
 import { NumericResult, cdf, central, inRange, pit, pitHistogram, rps } from "./numeric";
 import { MarketCdf, marketCdfAt, readable } from "./numeric-markets";
-import { NumericForecast, NumericPoint, distOf } from "./numeric-note";
+import { NumericForecast, NumericPoint, distOf, numericLinkPoint, ownNumericPoints } from "./numeric-note";
 import { ScoringMode, wilson } from "./scoring";
 
 /**
@@ -43,10 +43,14 @@ export interface NumericScore {
   you?: number;
   market?: number;
   latest: { you?: number; market?: number; in80?: number; in50?: number };
-  /** How many forecasts you made. */
+  /** How many forecasts you made (the point written when it was linked later isn't one). */
   points: number;
+  /** ms: when the market's time starts, if it was linked after the forecast was made (you're compared with it from then). */
+  marketFrom?: number;
   /** First made too close to resolution to count in your coverage (see `isLate`). Set by `summarizeNumeric`. */
   late: boolean;
+  /** Linked to its market too close to resolution (see `linkedLateNumeric`). Set by `summarizeNumeric`. */
+  linkedLate: boolean;
 }
 
 const as01 = (b: boolean | undefined) => (b === undefined ? undefined : b ? 1 : 0);
@@ -87,7 +91,9 @@ export function scoreNumeric(f: NumericForecast, mode: ScoringMode): NumericScor
     f, result: r, pit: pit(distOf(f, f.qs, last.t), r),
     in80: active.in80, in50: active.in50,
     ...(active.you !== undefined && active.market !== undefined ? { you: active.you, market: active.market } : {}),
-    latest, points: h.length, late: false,
+    latest, points: ownNumericPoints(f, h).length,
+    ...(numericLinkPoint(f, h) >= 0 ? { marketFrom: f.linkedAt } : {}),
+    late: false, linkedLate: false,
   };
 }
 
@@ -95,6 +101,11 @@ export function scoreNumeric(f: NumericForecast, mode: ScoringMode): NumericScor
 export function isLateNumeric(f: NumericForecast, lateDays: number): boolean {
   if (!(lateDays > 0) || f.resolvedAt === undefined || !f.history.length) return false;
   return f.resolvedAt - Math.min(...f.history.map((h) => h.t)) < lateDays * DAY;
+}
+
+/** Linked to its market less than `lateDays` days before it resolved (0 or less turns the check off). */
+export function linkedLateNumeric(f: NumericForecast, lateDays: number): boolean {
+  return lateDays > 0 && f.linkedAt !== undefined && f.resolvedAt !== undefined && f.resolvedAt - f.linkedAt < lateDays * DAY;
 }
 
 export interface Coverage {
@@ -121,6 +132,8 @@ export interface NumericSummary {
   voided: number;
   excluded: number;
   late: number;
+  /** Linked to their market too close to resolution (still counted against it, as for yes/no). */
+  linkedLate: number;
   scored: NumericScore[];
   /** Your 80% and 50% ranges: how often they held the answer (should be about 80% and 50%). Late ones left out. */
   cover80: Coverage;
@@ -148,7 +161,7 @@ const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.l
 export function summarizeNumeric(everything: NumericForecast[], mode: ScoringMode = "time", lateDays = 0): NumericSummary {
   const all = everything.filter((f) => !f.excluded);
   const scored = all.map((f) => scoreNumeric(f, mode)).filter((s): s is NumericScore => !!s);
-  for (const s of scored) s.late = isLateNumeric(s.f, lateDays);
+  for (const s of scored) { s.late = isLateNumeric(s.f, lateDays); s.linkedLate = linkedLateNumeric(s.f, lateDays); }
   const onTime = scored.filter((s) => !s.late);
   const h2h = scored.filter((s) => s.market !== undefined);
   const you = mean(h2h.map((s) => s.you!)), market = mean(h2h.map((s) => s.market!));
@@ -159,6 +172,7 @@ export function summarizeNumeric(everything: NumericForecast[], mode: ScoringMod
     voided: everything.filter((f) => f.status === "void").length,
     excluded: everything.length - all.length,
     late: scored.length - onTime.length,
+    linkedLate: scored.filter((s) => s.linkedLate).length,
     scored,
     cover80: coverage(onTime.map((s) => s.in80)),
     undetermined: onTime.filter((s) => s.in80 === undefined).length,

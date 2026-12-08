@@ -11,7 +11,8 @@ import { listNumeric, numericForFile } from "./journal/numeric-store";
 import { DateForecastModal, NumericResolveModal, NumericUpdateModal } from "./journal/numeric-modal";
 import { NumericForecast } from "./journal/numeric-note";
 import { linkProblem } from "./journal/link";
-import { LinkForecastModal } from "./journal/link-modal";
+import { LinkForecastModal, NumericLinkModal } from "./journal/link-modal";
+import { numericLinkProblem } from "./journal/link-numeric";
 import { BASES_MIN_VERSION, ensureBase, recreateBase } from "./journal/bases";
 import { PracticeChange, PracticeRecord, applyPractice } from "./journal/practice";
 import { PracticeModal } from "./journal/practice-modal";
@@ -190,6 +191,10 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
         const problem = linkProblem(f, this.app.metadataCache.getFileCache(file)?.frontmatter ?? {});
         if (problem) new Notice(problem);
         else new LinkForecastModal(this, file, f, () => this.notifyChanged()).open();
+      }, (file, f) => {
+        const problem = numericLinkProblem(f, this.app.metadataCache.getFileCache(file)?.frontmatter ?? {});
+        if (problem) new Notice(problem);
+        else new NumericLinkModal(this, file, f, () => this.notifyChanged()).open();
       }),
     });
     this.addCommand({
