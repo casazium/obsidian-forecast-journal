@@ -292,6 +292,26 @@ export function chartTarget(host: ChartHost, source: string, sourcePath: string)
   return f instanceof TFile ? f : null;
 }
 
+/** What a chart block shows: a forecast's chart, a number or date forecast's chart, or a message. */
+export type ChartContent = { forecast: Forecast } | { numeric: NumericForecast } | { message: string };
+
+export const CHART_NOT_FOUND = "◎ Forecast chart: linked note not found.";
+export const CHART_READING = "◎ Reading the forecast…";
+export const CHART_NOT_FORECAST = "◎ Not a forecast note, so there's nothing to chart.";
+
+/**
+ * What to chart for a block's target note. A note Obsidian hasn't read yet (a forecast just made, for a
+ * moment) is waited for rather than called "not a forecast"; the block redraws once it's read.
+ */
+export function chartContent(app: App, file: TFile | null): ChartContent {
+  if (!file) return { message: CHART_NOT_FOUND };
+  if (file.extension === "md" && !app.metadataCache.getFileCache(file)) return { message: CHART_READING };
+  const f = forecastForFile(app, file);
+  if (f) return { forecast: f };
+  const n = numericForFile(app, file);
+  return n ? { numeric: n } : { message: CHART_NOT_FORECAST };
+}
+
 export class ForecastChartBlock extends MarkdownRenderChild {
   constructor(el: HTMLElement, private host: ChartHost, private source: string, private sourcePath: string, private changedEvent: string) { super(el); }
 
@@ -308,19 +328,20 @@ export class ForecastChartBlock extends MarkdownRenderChild {
   private render() {
     const el = this.containerEl;
     const file = this.target();
-    const f: Forecast | null = forecastForFile(this.host.app, file);
-    const n = f ? null : numericForFile(this.host.app, file);
-    if (n) {
+    const c = chartContent(this.host.app, file);
+    if ("message" in c) {
+      el.empty();
+      el.createDiv({ cls: "fj-muted", text: c.message });
+      return;
+    }
+    if ("numeric" in c) {
+      const n = c.numeric;
       const model = buildNumericChartModel(n, Date.now());
       if (model) drawNumericChart(el, model, n);
       else { el.empty(); el.createDiv({ cls: "fj-muted", text: "◎ This forecast has no dated history to chart yet. It will after its next update." }); }
       return;
     }
-    if (!f) {
-      el.empty();
-      el.createDiv({ cls: "fj-muted", text: file ? "◎ Not a forecast note, so there's nothing to chart." : "◎ Forecast chart: linked note not found." });
-      return;
-    }
+    const f = c.forecast;
     const model = buildChartModel(f, Date.now(), file ? this.host.observed()[file.path] : undefined);
     if (!model) {
       el.empty();
