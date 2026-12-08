@@ -182,7 +182,8 @@ possible values).
 - The `## Review` on resolution says where the answer fell in your forecast and both scores.
 
 The chart draws your median with your 50% and 80% ranges shaded, the market's median and 80% range dashed,
-and the answer once known. Number forecasts aren't available as inline `fc` forecasts. One made without a
+and the answer once known. Number and date forecasts can also be written inline (see
+[Inline forecasts](#inline-forecasts)). One made without a
 market can be linked to a range event later (see [Linking a forecast later](#linking-a-forecast-later)).
 
 ### Date forecasts
@@ -400,6 +401,20 @@ Only the probability and question are required; market, date and `#topic` are op
 snapshots the market price, links back to where you wrote it (`origin`), and rewrites the text to
 `` `fc [[Forecasts/Will the bill pass by June]]` ``, which renders as a live chip: your number, the market
 now, the resolve date and an Update button. **Insert inline forecast** puts `` `fc 50% ` `` at the cursor.
+
+Number and date forecasts work the same way: start with your 10%, median and 90% points (or five, with the
+25% and 75% points) separated by `/`, then the question:
+```
+`fc 3.1 / 3.4 / 3.8 What will CPI be in December? | kalshi:KXCPIYOY-26DEC | #Econ`
+`fc 100 / 150 / 220 How many jobs in December? | unit k | step 1 | min 0 | 2027-01-10`
+`fc 2027-03-01 / 2027-06-01 / 2027-12-01 When will GPT-6 come out? | polymarket:some-slug`
+```
+Points can be written as in the number form (`1,200`, `$90`, `150k`, `3%`). Dates are YYYY-MM-DD, and
+the 10% date can't be in the past. A number forecast can also take `unit …`, `step …` (what answers are
+reported to; 0, the default, for any value), `min …` and `max …` (the lowest and highest possible values).
+With a market, its unit, step and lowest value apply unless you give your own, and its prices are read when
+you save. The saved chip shows your range, the resolve date (or the answer once resolved) and an Update
+button.
 
 ### Reminders
 The dashboard's **Needs attention** list (and a ```` ```forecasts-attention ```` block, made for a daily-note

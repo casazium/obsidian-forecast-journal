@@ -4,9 +4,16 @@ import { Decoration, DecorationSet, EditorView, ViewPlugin, ViewUpdate, WidgetTy
 import { syntaxTree } from "@codemirror/language";
 import { MarketHub, Subscription } from "../hub";
 import { headline } from "../types";
-import { isInlineForecast, parseInline } from "./inline-parse";
+import { localDay } from "./dates";
+import { InlineRangeDraft, isInlineForecast, parseInline } from "./inline-parse";
 import { lookup, parseMarketInput, specToString } from "./markets";
 import { JournalHost, UpdateForecastModal } from "./modals";
+import { MarketCdf, RangeSource } from "./numeric-markets";
+import { numericSavedMessage } from "./numeric-form";
+import { NumericUpdateModal, readDates, readRange } from "./numeric-modal";
+import { NumericForecast } from "./numeric-note";
+import { createNumeric, numericForFile } from "./numeric-store";
+import { Scale, marketMedianText, rangeText, resultText } from "./scale";
 import { fmtPct, outcomeText, yourForecastText } from "./schema";
 import { createForecast, forecastForFile } from "./store";
 
@@ -14,9 +21,11 @@ import { createForecast, forecastForFile } from "./store";
  * Inline forecasts, written anywhere as inline code:
  *
  *   draft:  `fc 30% Will X happen by June? | polymarket:some-slug | 2027-06-30 | #Politics`
+ *   number: `fc 3.1 / 3.4 / 3.8 What will CPI be? | kalshi:KXCPI-26DEC | unit % | step 0.1`
+ *   date:   `fc 2027-03-01 / 2027-06-01 / 2027-12-01 When will X? | polymarket:some-slug`
  *   saved:  `fc [[Forecasts/Will X happen by June]]`
  *
- * Only the probability and question are required; the other parts are optional and in any order.
+ * Only the probability (or points) and question are required; the other parts are optional and in any order.
  * A draft renders as a chip with a Save button. Saving creates the forecast note (snapshotting the
  * market price at that moment) and rewrites the draft into the saved form, which renders as a live chip.
  */
@@ -24,9 +33,48 @@ import { createForecast, forecastForFile } from "./store";
 export { isInlineForecast, parseInline } from "./inline-parse";
 export type { InlineParse } from "./inline-parse";
 
+/** Today as a day number, for refusing a date draft whose 10% date has passed. */
+const today = () => localDay(Date.now());
+
+/** Link text to the note `sourcePath` as seen from the forecast folder, where the new note will live. */
+function originOf(host: JournalHost, sourcePath: string): string | undefined {
+  const source = host.app.vault.getAbstractFileByPath(sourcePath);
+  return source instanceof TFile ? `[[${host.app.metadataCache.fileToLinktext(source, `${host.folder()}/_.md`, true)}]]` : undefined;
+}
+
+/** Rewrite the draft into the saved form, linking to the new note. */
+async function rewriteDraft(host: JournalHost, raw: string, sourcePath: string, file: TFile): Promise<void> {
+  const saved = `\`fc [[${host.app.metadataCache.fileToLinktext(file, sourcePath, true)}]]\``;
+  const replaced = await replaceInSource(host, sourcePath, `\`${raw}\``, saved);
+  if (!replaced) new Notice("Forecast saved, but the inline text had changed so it wasn't rewritten. Link it by hand.");
+}
+
+/**
+ * Create the number or date note for a range draft. With a market, its prices are read now; its unit, step
+ * and lowest value apply unless the draft gives its own, and it says when to check (unless a date is given).
+ */
+async function saveRangeDraft(host: JournalHost, d: InlineRangeDraft, raw: string, sourcePath: string): Promise<TFile> {
+  let src: RangeSource | undefined, mkt: MarketCdf | undefined;
+  if (d.market) ({ src, cdf: mkt } = d.dates ? await readDates(host, d.market) : await readRange(host, d.market, d.step));
+  const scale: Scale = d.dates
+    ? { kind: "date", unit: "", step: 1 }
+    : { kind: "number", unit: d.unit ?? src?.unit ?? "", step: d.step ?? src?.step ?? 0 };
+  const min = d.dates ? undefined : d.min ?? src?.min;
+  const file = await createNumeric(host.app, host.folder(), {
+    kind: d.dates ? "date" : "number", question: d.question, qs: d.qs, unit: scale.unit, step: scale.step,
+    ...(min !== undefined ? { min } : {}), ...(!d.dates && d.max !== undefined ? { max: d.max } : {}),
+    ...(src && mkt ? { market: src.spec, mkt } : {}),
+    resolves: d.resolves ?? src?.endDate, topic: d.topic, origin: originOf(host, sourcePath),
+  });
+  await rewriteDraft(host, raw, sourcePath, file);
+  new Notice(numericSavedMessage(rangeText(d.qs, scale), marketMedianText(scale, mkt)), mkt ? 8000 : undefined);
+  return file;
+}
+
 /** Create the forecast note for a draft and rewrite the draft text into the saved form. */
 export async function saveDraft(host: JournalHost, raw: string, sourcePath: string): Promise<TFile> {
-  const d = parseInline(raw);
+  const d = parseInline(raw, today());
+  if (d?.kind === "range") return saveRangeDraft(host, d, raw, sourcePath);
   if (!d || d.kind !== "draft") throw new Error(d?.kind === "error" ? d.message : "Not a draft forecast");
   const app = host.app;
   let spec, marketP, resolves = d.resolves;
@@ -38,7 +86,6 @@ export async function saveDraft(host: JournalHost, raw: string, sourcePath: stri
     marketP = info.p;
     resolves = resolves ?? info.endDate;
   }
-  const source = app.vault.getAbstractFileByPath(sourcePath);
   const file = await createForecast(app, host.folder(), {
     question: d.question,
     forecast: d.p,
@@ -46,12 +93,9 @@ export async function saveDraft(host: JournalHost, raw: string, sourcePath: stri
     marketP,
     resolves,
     topic: d.topic,
-    // Link text as seen from the forecast folder, where the new note will live.
-    origin: source instanceof TFile ? `[[${app.metadataCache.fileToLinktext(source, `${host.folder()}/_.md`, true)}]]` : undefined,
+    origin: originOf(host, sourcePath),
   });
-  const saved = `\`fc [[${app.metadataCache.fileToLinktext(file, sourcePath, true)}]]\``;
-  const replaced = await replaceInSource(host, sourcePath, `\`${raw}\``, saved);
-  if (!replaced) new Notice("Forecast saved, but the inline text had changed so it wasn't rewritten. Link it by hand.");
+  await rewriteDraft(host, raw, sourcePath, file);
   new Notice(`Forecast saved: ${fmtPct(d.p)}${marketP !== undefined ? ` (market ${fmtPct(marketP)})` : ""}`);
   return file;
 }
@@ -88,15 +132,20 @@ export async function saveAllDrafts(host: JournalHost, file: TFile): Promise<{ s
   let saved = 0;
   const errors: string[] = [];
   for (const raw of raws) {
-    const d = parseInline(raw);
+    const d = parseInline(raw, today());
     if (d?.kind === "error") errors.push(`${raw}: ${d.message}`);
-    if (d?.kind !== "draft") continue;
+    if (d?.kind !== "draft" && d?.kind !== "range") continue;
     try { await saveDraft(host, raw, file.path); saved++; } catch (e) { errors.push(`${d.question}: ${(e as Error).message}`); }
   }
   return { saved, errors };
 }
 
 // ---------------------------------------------------------------- chip
+
+/** A range draft's points as the chip shows them (no unit yet if it comes from the market). */
+export function draftRangeText(d: InlineRangeDraft): string {
+  return rangeText(d.qs, d.dates ? { kind: "date", unit: "", step: 1 } : { kind: "number", unit: d.unit ?? "", step: d.step ?? 0 });
+}
 
 export interface InlineHost extends JournalHost {
   hub: MarketHub;
@@ -113,7 +162,7 @@ export function renderChip(el: HTMLElement, raw: string, sourcePath: string, hos
     cleanupAll();
     el.empty();
     el.removeClass("is-draft", "is-error", "is-resolved");
-    const parsed = parseInline(raw);
+    const parsed = parseInline(raw, today());
     if (!parsed) return;
 
     if (parsed.kind === "error") {
@@ -124,10 +173,10 @@ export function renderChip(el: HTMLElement, raw: string, sourcePath: string, hos
       return;
     }
 
-    if (parsed.kind === "draft") {
+    if (parsed.kind === "draft" || parsed.kind === "range") {
       el.addClass("is-draft");
       el.createSpan({ cls: "fj-inline-icon", text: "◎" });
-      el.createSpan({ cls: "fj-inline-p", text: fmtPct(parsed.p) });
+      el.createSpan({ cls: "fj-inline-p", text: parsed.kind === "draft" ? fmtPct(parsed.p) : draftRangeText(parsed) });
       el.createSpan({ cls: "fj-inline-q", text: parsed.question });
       const meta = [parsed.market, parsed.resolves && `by ${parsed.resolves}`, parsed.topic && `#${parsed.topic}`].filter(Boolean).join(" · ");
       if (meta) el.createSpan({ cls: "fj-inline-meta", text: meta });
@@ -144,6 +193,13 @@ export function renderChip(el: HTMLElement, raw: string, sourcePath: string, hos
     // saved
     const file = app.metadataCache.getFirstLinkpathDest(parsed.link, sourcePath);
     const f = forecastForFile(app, file);
+    const nf = f ? null : numericForFile(app, file);
+    if (file && nf) {
+      const ref = app.metadataCache.on("changed", (changed) => { if (changed.path === file.path) safeDraw(); });
+      cleanups.push(() => app.metadataCache.offref(ref));
+      drawNumeric(el, file, nf);
+      return;
+    }
     if (!file || !f) {
       el.addClass("is-error");
       el.createSpan({ cls: "fj-inline-icon", text: "◎" });
@@ -151,7 +207,7 @@ export function renderChip(el: HTMLElement, raw: string, sourcePath: string, hos
       // A just-saved note may not be indexed yet: redraw once the cache knows it.
       const ref = app.metadataCache.on("changed", () => {
         const now = app.metadataCache.getFirstLinkpathDest(parsed.link, sourcePath);
-        if (now && forecastForFile(app, now)) safeDraw();
+        if (now && (forecastForFile(app, now) || numericForFile(app, now))) safeDraw();
       });
       cleanups.push(() => app.metadataCache.offref(ref));
       return;
@@ -194,6 +250,23 @@ export function renderChip(el: HTMLElement, raw: string, sourcePath: string, hos
     if (f.resolves) el.createSpan({ cls: "fj-inline-meta", text: `by ${f.resolves}` });
     const up = el.createEl("button", { cls: "fj-inline-btn", text: "Update" });
     up.onclick = (e) => { e.preventDefault(); e.stopPropagation(); new UpdateForecastModal(host, file, f).open(); };
+  };
+
+  /** A saved number or date forecast: your range, the answer once known, when it resolves and Update. */
+  const drawNumeric = (el: HTMLElement, file: TFile, f: NumericForecast) => {
+    el.createSpan({ cls: "fj-inline-icon", text: "◎" });
+    const q = el.createEl("a", { cls: "fj-inline-q fj-link", text: f.question });
+    q.onclick = (e) => { e.preventDefault(); e.stopPropagation(); void app.workspace.openLinkText(file.path, sourcePath, false); };
+    el.createSpan({ cls: "fj-inline-p", text: `you ${rangeText(f.qs, f)}` });
+    if (f.status === "resolved" && f.result) {
+      el.addClass("is-resolved");
+      el.createSpan({ cls: "fj-inline-meta", text: `resolved ${resultText(f.result, f)}` });
+      return;
+    }
+    if (f.status === "void") { el.createSpan({ cls: "fj-inline-meta", text: "void" }); return; }
+    if (f.resolves) el.createSpan({ cls: "fj-inline-meta", text: `by ${f.resolves}` });
+    const up = el.createEl("button", { cls: "fj-inline-btn", text: "Update" });
+    up.onclick = (e) => { e.preventDefault(); e.stopPropagation(); new NumericUpdateModal(host, file, f).open(); };
   };
 
   const safeDraw = () => {

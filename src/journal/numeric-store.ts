@@ -47,6 +47,8 @@ export interface NewNumeric {
   topic?: string;
   reasoning?: string;
   blind?: boolean;
+  /** A link to the note it was written in, for one saved from an inline forecast. */
+  origin?: string;
 }
 
 const cleanQs = (qs: number[]) => qs.map(clean);
@@ -106,6 +108,7 @@ export async function createNumeric(app: App, folder: string, d: NewNumeric, now
     updated: nowStamp(),
     ...(d.resolves ? { resolves: d.resolves } : {}),
     ...(d.topic ? { topic: d.topic } : {}),
+    ...(d.origin ? { origin: d.origin } : {}),
     ...(d.blind && d.market ? { blind: true } : {}),
     status: "open",
     history: [formatNumericPoint({ t: now, qs, ...(mkt ? { mkt } : {}) }, dates)],
