@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.0
+
+### New
+- **Fatebook multiple choice.** Importing a Fatebook export now brings in its multiple-choice questions,
+  which were left out before. A question where only one answer can win becomes a multiple-choice forecast
+  over the options you forecast, plus Other, with every change you made in its history. A question where
+  several can win becomes a yes/no forecast for each option. Each resolves the way Fatebook resolved it.
+
 ## 0.16.1
 
 ### Fixed
