@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.0
+
+### New
+- **Link a number or date forecast to a market after you've made it**, as yes/no and multiple-choice
+  forecasts already could: *Link this forecast to a market*, or the new *Link* button in the dashboard's
+  *Number and date forecasts* section. Look up a range event (numbers) or a "…by …?" / "When will…?"
+  ladder (dates); the window shows your chances and the market's side by side, and you tick that the event
+  asks your question. Your points don't change: the market's reading is recorded next to them, and from
+  then on you're compared with it.
+- Warnings before you link: the market's unit isn't yours; your median is outside the market's 80% range
+  (often the wrong event); a date market's last deadline is before your 90% date; the forecast resolves
+  soon.
+- Refused: settled events, a date ladder whose every deadline settled NO, a market already all but sure of
+  the answer, and a date forecast whose 10% date has passed (update it first).
+- Scoring against the market counts from the link; how often your ranges held the answer still covers the
+  whole forecast. Resolved ones are marked "market since" the link, and "linked late" when it came close
+  to resolution. The link isn't counted as one of your forecasts or as an update. The number CSV gains a
+  `linked_at` column.
+
 ## 0.7.0
 
 ### New
