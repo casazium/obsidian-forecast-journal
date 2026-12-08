@@ -2,11 +2,11 @@ import { Component, MarkdownRenderChild, Notice, TFile, debounce } from "obsidia
 import { MarketHub, Subscription } from "../hub";
 import { headline, MarketSpec } from "../types";
 import { AnyAttentionItem, AttentionSettings, Observed, mergeAttention, needsAttention, numericAttention } from "./attention";
-import { NumericForecastModal, NumericResolveModal, NumericUpdateModal } from "./numeric-modal";
+import { DateForecastModal, NumericForecastModal, NumericResolveModal, NumericUpdateModal } from "./numeric-modal";
 import { NumericForecast } from "./numeric-note";
 import { NumericSummary, summarizeNumeric } from "./numeric-scoring";
-import { listNumeric, marketMedian, rangeText, resultText } from "./numeric-store";
-import { fmtValue } from "./numeric";
+import { listNumeric, rangeText, resultText } from "./numeric-store";
+import { marketMedianText } from "./scale";
 import { InlineHost } from "./inline";
 import { NewForecastModal, ResolveForecastModal, UpdateForecastModal } from "./modals";
 import { linkProblem } from "./link";
@@ -38,7 +38,7 @@ export function attentionItems(host: DashboardHost): AnyAttentionItem[] {
   return mergeAttention(needsAttention(listForecasts(host.app), ...args), numericAttention(listNumeric(host.app), ...args));
 }
 
-const isNumber = (f: AnyAttentionItem["f"]): f is NumericForecast => "kind" in f && f.kind === "number";
+const isNumber = (f: AnyAttentionItem["f"]): f is NumericForecast => "kind" in f && (f.kind === "number" || f.kind === "date");
 
 /** The "needs attention" list, shared by the dashboard and the `forecasts-attention` block. */
 export function renderAttention(el: HTMLElement, host: DashboardHost, sourcePath: string, items: AnyAttentionItem[]) {
@@ -48,7 +48,7 @@ export function renderAttention(el: HTMLElement, host: DashboardHost, sourcePath
     const head = li.createDiv({ cls: "fj-attn-head" });
     head.createEl("a", { text: f.question, cls: "fj-link" }).onclick = () =>
       void host.app.workspace.openLinkText(f.path, sourcePath, false);
-    const you = isNumber(f) ? rangeText(f.qs, f.unit, f.step) : yourForecastText(f);
+    const you = isNumber(f) ? rangeText(f.qs, f) : yourForecastText(f);
     head.createSpan({ cls: "fj-muted", text: ` · you ${you}${f.resolves ? ` · resolves ${f.resolves}` : ""}` });
     const r = li.createEl("ul", { cls: "fj-attn-reasons" });
     for (const reason of reasons) {
@@ -201,6 +201,7 @@ export class ForecastDashboard extends MarkdownRenderChild {
     const bar = root.createDiv({ cls: "fj-actions" });
     bar.createEl("button", { text: "New forecast", cls: "mod-cta" }).onclick = () => new NewForecastModal(this.host).open();
     bar.createEl("button", { text: "New number forecast" }).onclick = () => new NumericForecastModal(this.host).open();
+    bar.createEl("button", { text: "New date forecast" }).onclick = () => new DateForecastModal(this.host).open();
     const check = bar.createEl("button", { text: "Check resolutions" });
     check.onclick = async () => {
       check.disabled = true; check.setText("Checking…");
@@ -517,7 +518,9 @@ export class ForecastDashboard extends MarkdownRenderChild {
   /** Number forecasts, scored apart from the Brier scores above: how often your ranges held the answer, and against the market. */
   private renderNumbers(root: HTMLElement, ns: NumericSummary, numbers: NumericForecast[]) {
     if (!numbers.length) return;
-    root.createEl("h4", { text: "Number forecasts" });
+    const anyDates = numbers.some((f) => f.kind === "date");
+    const what = anyDates ? (numbers.some((f) => f.kind === "number") ? "number or date" : "date") : "number";
+    root.createEl("h4", { text: anyDates ? (what === "date" ? "Date forecasts" : "Number and date forecasts") : "Number forecasts" });
     const tiles = root.createDiv({ cls: "fj-tiles" });
     const tile = (label: string, value: string, sub: string) => {
       const t = tiles.createDiv({ cls: "fj-tile" });
@@ -527,9 +530,10 @@ export class ForecastDashboard extends MarkdownRenderChild {
     };
     const n1 = (x: number) => String(Math.round(x * 10) / 10);
     for (const [width, c] of [[80, ns.cover80], [50, ns.cover50]] as const) {
+      const unknown = ns.undetermined ? ` · ${ns.undetermined} not counted (only known as "not by …", which doesn't say which side of your range it fell)` : "";
       tile(`Your ${width}% ranges`, c.rate === undefined ? "—" : fmtPct(c.rate),
-        c.rate === undefined ? "Appears once a number forecast resolves"
-          : `Held the answer ${n1(c.hits)} of ${c.n} times; should be about ${width}% · plausible range ${fmtPct(c.lo)}–${fmtPct(c.hi)}`);
+        c.rate === undefined ? `Appears once a ${what} forecast resolves${unknown}`
+          : `Held the answer ${n1(c.hits)} of ${c.n} times; should be about ${width}% · plausible range ${fmtPct(c.lo)}–${fmtPct(c.hi)}${unknown}`);
     }
     if (ns.edge !== undefined && ns.market! > 0) {
       const skill = ns.edge / ns.market!;
@@ -537,7 +541,7 @@ export class ForecastDashboard extends MarkdownRenderChild {
       tile("You vs the market", tie ? "Even" : `${skill > 0 ? "▲" : "▼"} ${pctSkill(skill)}`,
         `Ranked probability score over ${ns.h2hN} question${ns.h2hN === 1 ? "" : "s"}, lower is better: ${b3(ns.you)} vs ${b3(ns.market)} · won ${ns.wins}, lost ${ns.losses}`);
     } else {
-      tile("You vs the market", "—", "Resolve a number forecast that has a market to see this");
+      tile("You vs the market", "—", `Resolve a ${what} forecast that has a market to see this`);
     }
     const notes: string[] = [];
     if (ns.excluded) notes.push(`${ns.excluded} excluded from stats.`);
@@ -559,10 +563,10 @@ export class ForecastDashboard extends MarkdownRenderChild {
         const q = tr.createEl("td");
         q.createEl("a", { text: f.question, cls: "fj-link" }).onclick = () => this.open(f.path);
         if (f.topic) q.createSpan({ cls: "fj-chip", text: f.topic });
+        if (f.kind === "date") q.createSpan({ cls: "fj-chip", text: "date" });
         if (f.excluded) q.createSpan({ cls: "fj-chip fj-chip-muted", text: "not scored" });
-        tr.createEl("td", { text: rangeText(f.qs, f.unit, f.step) });
-        const med = marketMedian(f.history[f.history.length - 1].mkt);
-        tr.createEl("td", { text: med === undefined ? "—" : fmtValue(med, f.unit, f.step), cls: "fj-num" });
+        tr.createEl("td", { text: rangeText(f.qs, f) });
+        tr.createEl("td", { text: marketMedianText(f, f.history[f.history.length - 1].mkt) ?? "—", cls: "fj-num" });
         tr.createEl("td", { text: f.resolves ?? "—", cls: f.resolves && f.resolves <= t ? "fj-num fj-overdue" : "fj-num" });
         const act = tr.createEl("td");
         act.createEl("button", { text: "Update", cls: "fj-small" }).onclick = () => {
@@ -589,9 +593,10 @@ export class ForecastDashboard extends MarkdownRenderChild {
         const tr = tb.createEl("tr");
         const q = tr.createEl("td");
         q.createEl("a", { text: f.question, cls: "fj-link" }).onclick = () => this.open(f.path);
+        if (f.kind === "date") q.createSpan({ cls: "fj-chip", text: "date" });
         if (r.late) q.createSpan({ cls: "fj-chip fj-chip-muted", text: "late" });
-        tr.createEl("td", { text: resultText(r.result, f.unit, f.step), cls: "fj-num" });
-        tr.createEl("td", { text: rangeText(f.qs, f.unit, f.step) });
+        tr.createEl("td", { text: resultText(r.result, f), cls: "fj-num" });
+        tr.createEl("td", { text: rangeText(f.qs, f) });
         tr.createEl("td", { text: r.in80 === undefined ? "—" : tw && r.points > 1 ? fmtPct(r.in80) : r.in80 >= 0.5 ? "yes" : "no", cls: "fj-num" });
         tr.createEl("td", { text: b3(r.you), cls: "fj-num" });
         tr.createEl("td", { text: b3(r.market), cls: "fj-num" });
@@ -599,7 +604,7 @@ export class ForecastDashboard extends MarkdownRenderChild {
         tr.createEl("td", { text: verdict, cls: "fj-muted" });
       }
       stackOnPhones(table);
-      root.createDiv({ cls: "fj-muted fj-note", text: "Scores against the market are ranked probability scores at the market's own range edges: 0 is perfect, lower is better." });
+      root.createDiv({ cls: "fj-muted fj-note", text: `Scores against the market are ranked probability scores at the market's own range edges${anyDates ? " (or deadlines)" : ""}: 0 is perfect, lower is better.` });
     }
   }
 

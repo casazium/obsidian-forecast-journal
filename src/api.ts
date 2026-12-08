@@ -56,6 +56,10 @@ export interface GammaMarket {
   active?: boolean;
   /** The answer's position in its event, as Polymarket lists it. */
   groupItemThreshold?: string | number;
+  createdAt?: string;
+  startDate?: string;
+  /** When it closed: "2026-10-01 19:58:33+00" (see dates.ts `apiTime`). */
+  closedTime?: string;
 }
 export interface GammaEvent {
   slug?: string;
@@ -63,6 +67,7 @@ export interface GammaEvent {
   /** Only one market in the event can resolve YES. */
   negRisk?: boolean;
   endDate?: string;
+  closed?: boolean;
   markets?: GammaMarket[];
 }
 

@@ -2,7 +2,9 @@ import { Observed } from "./attention";
 import { Forecast } from "./schema";
 import { isLinkPoint } from "./scoring";
 import { quantile } from "./numeric";
-import { marketQuantile } from "./numeric-markets";
+import { marketQuantile, readable } from "./numeric-markets";
+import { dateTicks, localDay, tickLabel } from "./dates";
+import { lastDeadline } from "./scale";
 import { NumericForecast, distOf } from "./numeric-note";
 
 /**
@@ -198,6 +200,11 @@ export interface BandStep {
   mid: number;
   hi50: number;
   hi80: number;
+  /**
+   * A date market's last deadline: past it the market can't say, and its points there are Infinity
+   * (drawn at the top of the chart, labelled "after" this day).
+   */
+  last?: number;
 }
 
 export interface NumericChartModel {
@@ -210,6 +217,10 @@ export interface NumericChartModel {
   y0: number;
   y1: number;
   yTicks: number[];
+  /** Dates: the ticks' labels ("May 2027"), and the value axis is days. */
+  yLabels?: string[];
+  /** Dates: draw where "today" was over time (nothing can happen below it). */
+  today?: boolean;
   end: { t: number; kind: "resolved" | "void" | "now" };
   /** The answer, or the range it's known to be in (an open end runs off the chart). */
   result?: { lo?: number; hi?: number };
@@ -235,28 +246,34 @@ export function buildNumericChartModel(f: NumericForecast, now: number): Numeric
   const end: NumericChartModel["end"] = f.status === "open" ? { t: Math.max(now, lastT), kind: "now" }
     : { t: Math.max(f.resolvedAt ?? lastT, lastT), kind: f.status === "void" ? "void" : "resolved" };
   const to = (i: number) => (i + 1 < h.length ? h[i + 1].t : end.t);
-  const you = h.map((pt, i) => {
-    const d = distOf(f, pt.qs);
+  const dates = f.kind === "date";
+  const you = h.map((pt, i): BandStep => {
+    const d = distOf(f, pt.qs, pt.t);
     const q = (p: number) => quantile(d, p);
     return { from: pt.t, to: to(i), lo80: q(0.1), lo50: q(0.25), mid: q(0.5), hi50: q(0.75), hi80: q(0.9) };
   });
-  const market = h.flatMap((pt, i) => {
+  const market = h.flatMap((pt, i): BandStep[] => {
     const c = pt.mkt;
-    if (!c || c.edges.length < 2) return [];
+    if (!c || !readable(c)) return [];
     const q = (p: number) => marketQuantile(c, p);
-    return [{ from: pt.t, to: to(i), lo80: q(0.1), lo50: q(0.25), mid: q(0.5), hi50: q(0.75), hi80: q(0.9) }];
+    return [{ from: pt.t, to: to(i), lo80: q(0.1), lo50: q(0.25), mid: q(0.5), hi50: q(0.75), hi80: q(0.9), ...(c.openTop ? { last: lastDeadline(c) } : {}) }];
   });
   const r = f.status === "resolved" && f.result ? ("value" in f.result ? { lo: f.result.value, hi: f.result.value } : f.result) : undefined;
-  const vals = [...you, ...market].flatMap((s) => [s.lo80, s.hi80]);
+  // A date market's "after its last deadline" is off the top: the last deadline shows instead.
+  const vals = [...you, ...market].flatMap((s) => [s.lo80, s.hi80, ...(s.last !== undefined ? [s.last] : [])]).filter(Number.isFinite);
   if (r?.lo !== undefined) vals.push(r.lo);
   if (r?.hi !== undefined) vals.push(r.hi);
-  let lo = Math.min(...vals), hi = Math.max(...vals);
-  const pad = (hi - lo) * 0.08 || Math.max(Math.abs(lo) * 0.05, f.step || 1);
-  lo -= pad; hi += pad;
-  if (f.min !== undefined) lo = Math.max(lo, f.min);
-  if (f.max !== undefined) hi = Math.min(hi, f.max);
-  const yTicks = niceTicks(lo, hi).filter((v) => v >= lo && v <= hi);
   const t0 = h[0].t;
   const t1 = Math.max(end.t, t0 + HOUR);
-  return { t0, t1, you, market, y0: lo, y1: hi, yTicks, end, ...(r ? { result: r } : {}), ticks: timeTicks(t0, t1) };
+  if (dates) vals.push(localDay(t0), localDay(t1));
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const pad = (hi - lo) * 0.08 || Math.max(Math.abs(lo) * 0.05, f.step || 1);
+  lo -= dates ? Math.max(pad, 3) : pad; hi += dates ? Math.max(pad, 3) : pad;
+  if (f.min !== undefined) lo = Math.max(lo, f.min);
+  if (f.max !== undefined) hi = Math.min(hi, f.max);
+  const yTicks = (dates ? dateTicks(lo, hi) : niceTicks(lo, hi)).filter((v) => v >= lo && v <= hi);
+  return {
+    t0, t1, you, market, y0: lo, y1: hi, yTicks, end, ...(r ? { result: r } : {}), ticks: timeTicks(t0, t1),
+    ...(dates ? { yLabels: yTicks.map((t) => tickLabel(t, yTicks)), today: true } : {}),
+  };
 }

@@ -4,6 +4,8 @@ import { MarketSpec, PROVIDER_NAME, priceOf } from "../types";
 import { fmtPct } from "./schema";
 import { AnswerState, EventAnswer, EventResolution, MarketEvent, eventResolution, marketProbs } from "./events";
 import { RangeMarket, RangeSource, guessStep, kalshiInterval, polymarketIntervals, unitOf } from "./numeric-markets";
+import { DateMarketIn, dateSource, deadlineProblem, kalshiDeadline, polymarketDateTitle, polymarketDeadline } from "./date-markets";
+import { apiTime, etDay, isoOf, localDay } from "./dates";
 
 /**
  * One-shot market reads for the journal: lookup/snapshot at forecast time, and resolution checks.
@@ -331,6 +333,57 @@ export async function lookupRange(spec: MarketSpec, kalshiBase: string): Promise
     endDate: day(e.endDate),
     url: `https://polymarket.com/event/${e.slug}`,
   };
+}
+
+/**
+ * Reads a date ladder for a date forecast: a Polymarket "…by December 31, 2026?" event or a Kalshi "When
+ * will…?" event whose markets are "Before Jan 1, 2029". Throws if it isn't one (see date-markets.ts).
+ */
+export async function lookupDateRange(spec: MarketSpec, kalshiBase: string, now = Date.now()): Promise<RangeSource> {
+  if (spec.provider === "manifold") throw new Error("Manifold questions can't back a date forecast; only Kalshi and Polymarket events with dated markets can.");
+  const todayEt = etDay(now), today = localDay(now);
+  if (spec.provider === "kalshi") {
+    const { ev, markets } = await kalshiEventRaw(kalshiBase, spec.id);
+    if (ev.event.mutually_exclusive === true) throw new Error("Only one market in that Kalshi event can win, so it isn't a \"when will…\" ladder.");
+    const subs = markets.map((m) => (m.yes_sub_title ?? "").trim());
+    const days = markets.map((m, i) => kalshiDeadline(subs[i], m.close_time));
+    const bad = deadlineProblem(days, "Kalshi");
+    if (bad) throw new Error(bad);
+    const ms: DateMarketIn[] = markets.map((m, i) => {
+      const state = kalshiState(m);
+      return { id: m.ticker!, name: subs[i], deadline: days[i]!, state, ...(state === "open" ? { p: kalshiP(m) } : {}) };
+    });
+    return dateSource({
+      spec: { provider: "kalshi", id: ev.event.event_ticker },
+      title: ev.event.title ?? ev.event.event_ticker,
+      endDate: isoOf(Math.max(...(days as number[]))),
+    }, ms, todayEt, today);
+  }
+  const e = await polymarketEventRaw(spec.id);
+  if (e.negRisk === true) throw new Error("Only one market in that Polymarket event can win, so it isn't a \"by when\" ladder.");
+  const title = e.title ?? "";
+  const titleProblem = polymarketDateTitle(title);
+  if (titleProblem) throw new Error(titleProblem);
+  const live = gammaLive(e);
+  const days = live.map(polymarketDeadline);
+  const bad = deadlineProblem(days, "Polymarket");
+  if (bad) throw new Error(bad);
+  const ms: DateMarketIn[] = live.map((m, i) => {
+    const state = gammaState(m);
+    const closedAt = apiTime(m.closedTime);
+    return {
+      // A market with no answer label has its date in its question (see polymarketDeadline).
+      id: m.slug!, name: (m.groupItemTitle ?? "").trim() || m.question!, deadline: days[i]!, state,
+      ...(state === "open" ? { p: gammaYesPrice(m) } : {}),
+      ...(closedAt !== undefined ? { closedAt } : {}),
+    };
+  });
+  return dateSource({
+    spec: { provider: "polymarket", id: e.slug },
+    title,
+    endDate: isoOf(Math.max(...(days as number[]))),
+    url: `https://polymarket.com/event/${e.slug}`,
+  }, ms, todayEt, today, e.closed === true);
 }
 
 export interface EventCheck {

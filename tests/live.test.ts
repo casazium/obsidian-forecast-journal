@@ -4,7 +4,9 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { checkMarket, checkResolution, lookup, lookupEvent, lookupRange } from "../src/journal/markets";
+import { checkMarket, checkResolution, lookup, lookupDateRange, lookupEvent, lookupRange } from "../src/journal/markets";
+import { dateResolution, dateMarketEnded } from "../src/journal/date-markets";
+import { isoOf } from "../src/journal/dates";
 import { liveEdges, marketCdf, marketQuantile, rangeResolution } from "../src/journal/numeric-markets";
 import { eventProblem, eventResolution } from "../src/journal/events";
 import { eventLinkProblem, mappingChoices, mappingProblem, marketProblem, suggestMapping } from "../src/journal/link";
@@ -305,5 +307,51 @@ describe("live market APIs", { timeout: 120_000 }, () => {
     }
     console.log(`   polymarket: read ${read} of ${tried} candidate events`);
     assert.ok(read >= 1, "at least one Polymarket range event reads as a distribution");
+  });
+
+  it("date ladders behind date forecasts: deadlines, distribution and refusals", async () => {
+    console.log("— live: date ladders (date forecasts)");
+    // Kalshi "When will…?": deadlines in order, a CDF that only rises, still open.
+    const fus = await lookupDateRange({ provider: "kalshi", id: "KXFUSION" }, KB);
+    console.log("   kalshi:", fus.title, fus.markets.map((m) => `${m.name} -> ${isoOf(m.iv.hi!)}`).join(" | "));
+    eq("KXFUSION is a ladder by day", [fus.kind, fus.step, fus.unit], ["ladder", 1, ""]);
+    eq("deadlines sorted", fus.markets.every((m, i) => i === 0 || m.iv.hi! > fus.markets[i - 1].iv.hi!), true);
+    eq("\"Before 2030\" is Dec 31, 2029", fus.markets.some((m) => m.name === "Before 2030" && isoOf(m.iv.hi!) === "2029-12-31"), true);
+    const fc = marketCdf(fus, 1);
+    assert.ok(typeof fc !== "string", `KXFUSION CDF: ${fc}`);
+    if (typeof fc !== "string") {
+      eq("open top", fc.openTop, true);
+      eq("CDF rises", fc.cum.every((x, i) => x >= 0 && x <= 1 && (i === 0 || x >= fc.cum[i - 1])), true);
+      eq("median after today", marketQuantile(fc, 0.5) > fus.dates!.today, true);
+    }
+    eq("KXFUSION unresolved", [dateResolution(fus), dateMarketEnded(fus)], [null, undefined]);
+
+    // Refusals: a rate event (its markets are ranges, not deadlines) and Manifold.
+    await assert.rejects(lookupDateRange({ provider: "kalshi", id: "KXFED-26OCT" }, KB), /Only one market|Not every market/);
+    await assert.rejects(lookupDateRange({ provider: "manifold", id: "x" }, KB), /Manifold/);
+
+    // Polymarket "…by …?" events: of the most active, at least one reads as a ladder.
+    const evs = await (await fetch("https://gamma-api.polymarket.com/events?closed=false&active=true&order=volume24hr&ascending=false&limit=200")).json();
+    let read = 0, tried = 0, refusedNeg = false;
+    for (const e of evs) {
+      if (e.negRisk) {
+        if (!refusedNeg) { await assert.rejects(lookupDateRange({ provider: "polymarket", id: e.slug }, KB), /Only one market/); refusedNeg = true; }
+        continue;
+      }
+      if (!/\b(by|before)\b/i.test(e.title)) continue;
+      tried++;
+      try {
+        const src = await lookupDateRange({ provider: "polymarket", id: e.slug }, KB);
+        const pc = marketCdf(src, 1);
+        if (typeof pc !== "string" && pc.cum.every((x, i) => i === 0 || x >= pc.cum[i - 1])) {
+          read++;
+          if (read === 1) console.log("   polymarket:", src.title, src.markets.map((m) => isoOf(m.iv.hi!)).join(", "), "dropped:", src.dropped ?? []);
+        }
+      } catch { /* refused: not a date ladder */ }
+      if (read >= 2 || tried >= 25) break;
+    }
+    console.log(`   polymarket: read ${read} of ${tried} candidate events`);
+    assert.ok(read >= 1, "at least one Polymarket \"by\" event reads as a date ladder");
+    eq("a one-winner Polymarket event was refused", refusedNeg, true);
   });
 });

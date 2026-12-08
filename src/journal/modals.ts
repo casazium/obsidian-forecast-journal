@@ -5,7 +5,7 @@ import { MAX_PICKED, MarketEvent, OTHER, answerChoices, carryOver, defaultPicks,
 import { Forecast, MAX_OPTIONS, evenSplit, fmtPct, oddsHint, parseForecastInput, parseMultiInput } from "./schema";
 import { createForecast, importForecasts, resolveForecast, resolveMulti, setResolves, updateForecast, updateMulti } from "./store";
 import { ImportError, ImportResult, describeImport, parseImport } from "./importers";
-import { NumericForecastModal } from "./numeric-modal";
+import { DateForecastModal, NumericForecastModal } from "./numeric-modal";
 
 export interface JournalHost {
   app: App;
@@ -111,12 +111,13 @@ export class NewForecastModal extends Modal {
     // Yes/no settings are hidden for multiple choice and the options editor shown instead.
     const binaryEls: HTMLElement[] = [];
     let multiEl!: HTMLElement;
-    new Setting(contentEl).setName("Kind").setDesc("Multiple choice: one answer out of several. Number: your range for a value. Link either to a Kalshi or Polymarket event to be scored against the market.")
-      .addDropdown((d) => d.addOption("binary", "Yes / no").addOption("multi", "Multiple choice").addOption("number", "Number").setValue("binary").onChange((v) => {
-        if (v === "number") {
+    new Setting(contentEl).setName("Kind").setDesc("Multiple choice: one answer out of several. Number: your range for a value. Date: when something will happen. Link any of them to a Kalshi or Polymarket event to be scored against the market.")
+      .addDropdown((d) => d.addOption("binary", "Yes / no").addOption("multi", "Multiple choice").addOption("number", "Number").addOption("date", "Date").setValue("binary").onChange((v) => {
+        if (v === "number" || v === "date") {
           // Its own window: carry over what's been typed.
           this.close();
-          new NumericForecastModal(this.host, { question: this.question, market: this.marketInput }).open();
+          const prefill = { question: this.question, market: this.marketInput };
+          (v === "number" ? new NumericForecastModal(this.host, prefill) : new DateForecastModal(this.host, prefill)).open();
           return;
         }
         this.multi = v === "multi";

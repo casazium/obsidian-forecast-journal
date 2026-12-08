@@ -1,5 +1,7 @@
+import { dayOf, fmtDate, fmtDateRange } from "./dates";
 import { Dist, NumericResult, cdf, clean, fmtValue, levelsFor, parseNumber, quantileProblem } from "./numeric";
-import { MarketCdf, marketCdfAt, marketQuantile } from "./numeric-markets";
+import { MarketCdf, marketCdfAt, marketQuantile, readable } from "./numeric-markets";
+import { Scale, isDateScale } from "./scale";
 
 /**
  * The pure parts of the number-forecast windows (numeric-modal.ts), kept apart so they can be tested:
@@ -42,6 +44,25 @@ export function parsePoints(inputs: string[], s: NumericSettings): number[] | st
   return quantileProblem(qs, s.step, s.min, s.max) ?? qs;
 }
 
+/**
+ * Your dates as picked (3 or 5, each YYYY-MM-DD from a date field), in order; a message if they don't
+ * work. `today` (a day number): a point before it is refused, since it can't have happened already.
+ */
+export function parseDatePoints(inputs: string[], today?: number): number[] | string {
+  const levels = levelsFor(inputs.length);
+  if (!levels) return "Give your 10%, 50% and 90% dates (and optionally 25% and 75%).";
+  const qs: number[] = [];
+  for (let i = 0; i < inputs.length; i++) {
+    if (!inputs[i].trim()) return `Pick your ${levelName(levels[i])} date.`;
+    const d = dayOf(inputs[i]);
+    if (d === undefined) return `Your ${levelName(levels[i])} date isn't a date.`;
+    qs.push(d);
+  }
+  for (let i = 1; i < qs.length; i++) if (qs[i] < qs[i - 1]) return "Each date has to be on or after the one before: 10% ≤ 50% ≤ 90%.";
+  if (today !== undefined && qs[0] < today) return "Your 10% date is in the past. If it has already happened, it isn't a forecast.";
+  return qs;
+}
+
 /** Round to the step (or to 4 significant digits for continuous answers). */
 export function roundTo(x: number, step: number): number {
   if (step > 0) return clean(Math.round(x / step) * step);
@@ -54,7 +75,7 @@ export function roundTo(x: number, step: number): number {
  * if it has too little of a reading or they wouldn't make a valid forecast (e.g. all in one step).
  */
 export function marketPoints(c: MarketCdf | undefined, levels: number[], s: NumericSettings): number[] | undefined {
-  if (!c || c.edges.length < 2) return undefined;
+  if (!c || c.edges.length < 2 || c.openTop) return undefined;
   // One decimal finer than answers: rounding to the step itself can move a point by half a step, which
   // in a narrow market shifts most of a tail's chance into the next stretch.
   let qs = levels.map((p) => roundTo(marketQuantile(c, p), s.step / 10));
@@ -72,27 +93,33 @@ export interface BucketRow {
 }
 
 /**
- * Your points cut the line into stretches ("below 3.4%", "3.4 – 3.75%", …): your chance for each (10% /
- * 40% / 40% / 10% with three points, by definition) and the market's for the same stretch. The cuts are
- * at the points themselves, as the scoring reads them: your 10% point is where your chance of a lower
- * answer reaches 10%.
+ * Your points cut the line into stretches ("below 3.4%", "3.4 – 3.75%", …; "before Feb 15, 2027", …):
+ * your chance for each (10% / 40% / 40% / 10% with three points, by definition) and the market's for the
+ * same stretch. The cuts are at the points themselves, as the scoring reads them: your 10% point is where
+ * your chance of a lower answer reaches 10%. A date market can't say what happens after its last
+ * deadline, so a stretch that runs past it has no market chance.
  */
-export function bucketRows(d: Dist, unit: string, c?: MarketCdf): BucketRow[] {
-  const v = (x: number) => fmtValue(x, unit, d.step);
-  const bare = (x: number) => (unit.trim() === "$" ? v(x) : fmtValue(x, "", d.step));
+export function bucketRows(d: Dist, scale: string | Scale, c?: MarketCdf): BucketRow[] {
+  const s: Scale = typeof scale === "string" ? { unit: scale, step: d.step } : scale;
+  const dates = isDateScale(s);
+  const v = (x: number) => (dates ? fmtDate(x) : fmtValue(x, s.unit, d.step));
+  const bare = (x: number) => (s.unit.trim() === "$" ? v(x) : fmtValue(x, "", d.step));
   // Distinct points only: equal points (allowed with a step) make no stretch of their own.
   const pts = d.qs.filter((q, i) => i === 0 || q !== d.qs[i - 1]);
   const F = (e: number) => cdf(d, e);
-  const M = c && c.edges.length >= 2 ? (e: number) => marketCdfAt(c, e) : undefined;
+  const M = c && readable(c) ? (e: number) => marketCdfAt(c, e) : undefined;
+  const last = c?.openTop ? c.edges[c.edges.length - 1] : Infinity;
   const rows: BucketRow[] = [];
   const add = (label: string, lo: number | undefined, hi: number | undefined) => {
     const at = (fn: (e: number) => number, e: number | undefined, dflt: number) => (e === undefined ? dflt : fn(e));
     const you = clean(at(F, hi, 1) - at(F, lo, 0));
-    rows.push({ label, you, ...(M ? { market: clean(Math.max(0, at(M, hi, 1) - at(M, lo, 0))) } : {}) });
+    const known = hi !== undefined ? hi <= last : lo === undefined || lo <= last;
+    rows.push({ label, you, ...(M && known ? { market: clean(Math.max(0, at(M, hi, 1) - at(M, lo, 0))) } : {}) });
   };
-  add(`below ${v(pts[0])}`, undefined, pts[0]);
-  for (let i = 0; i + 1 < pts.length; i++) add(`${bare(pts[i])} – ${v(pts[i + 1])}`, pts[i], pts[i + 1]);
-  add(`above ${v(pts[pts.length - 1])}`, pts[pts.length - 1], undefined);
+  const n = pts.length;
+  add(dates ? `before ${v(pts[0])}` : `below ${v(pts[0])}`, undefined, pts[0]);
+  for (let i = 0; i + 1 < n; i++) add(dates ? fmtDateRange(pts[i], pts[i + 1]) : `${bare(pts[i])} – ${v(pts[i + 1])}`, pts[i], pts[i + 1]);
+  add(dates ? `after ${v(pts[n - 1])}` : `above ${v(pts[n - 1])}`, pts[n - 1], undefined);
   return rows;
 }
 

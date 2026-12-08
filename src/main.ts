@@ -8,7 +8,7 @@ import { inlineEditorExtension, inlinePostProcessor, saveAllDrafts } from "./jou
 import { ImportModal, NewForecastModal, ResolveDateModal, ResolveForecastModal, UpdateForecastModal } from "./journal/modals";
 import { exportCsv } from "./journal/export";
 import { listNumeric, numericForFile } from "./journal/numeric-store";
-import { NumericResolveModal, NumericUpdateModal } from "./journal/numeric-modal";
+import { DateForecastModal, NumericResolveModal, NumericUpdateModal } from "./journal/numeric-modal";
 import { NumericForecast } from "./journal/numeric-note";
 import { linkProblem } from "./journal/link";
 import { LinkForecastModal } from "./journal/link-modal";
@@ -90,7 +90,13 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
     await this.persist();
   }
   snoozed = () => this.state.snoozed;
-  recordObserved(path: string, p: number | number[]) {
+  recordObserved(path: string, p: number | number[] | { ended: string }) {
+    if (typeof p === "object" && !Array.isArray(p)) {
+      // A date market that ended without it happening: keep the last price seen (no drift is read from it).
+      const prev = this.state.observed[path];
+      this.state.observed[path] = { p: prev?.p ?? 0, at: 0, ended: p.ended };
+      return;
+    }
     this.state.observed[path] = Array.isArray(p) ? { p: Math.max(...p), ps: p, at: Date.now() } : { p, at: Date.now() };
   }
   notifyChanged() { this.app.workspace.trigger(CHANGED_EVENT); }
@@ -148,6 +154,7 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
     this.addRibbonIcon("target", "Forecast dashboard", () => void this.openDashboard());
 
     this.addCommand({ id: "new-forecast", name: "New forecast", callback: () => new NewForecastModal(this).open() });
+    this.addCommand({ id: "new-date-forecast", name: "New date forecast (when will it happen?)", callback: () => new DateForecastModal(this).open() });
     this.addCommand({ id: "practice", name: "Practice: forecast a resolved question", callback: () => new PracticeModal(this).open() });
     this.addCommand({ id: "open-dashboard", name: "Open forecast dashboard", callback: () => void this.openDashboard() });
     // The base uses Group by and column summaries, which Bases gained in Obsidian 1.10.3.

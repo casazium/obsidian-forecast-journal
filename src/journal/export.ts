@@ -6,7 +6,7 @@ import { ScoringMode, ownPoints, scoreOne } from "./scoring";
 import { toCsv } from "./csv";
 import { NumericForecast } from "./numeric-note";
 import { scoreNumeric } from "./numeric-scoring";
-import { marketMedian } from "./numeric-store";
+import { cellX, marketMedian } from "./scale";
 import { clean } from "./numeric";
 
 /** Probabilities in the CSV are fractions (0.35), rounded to 4 places; scores to 4 places. */
@@ -57,7 +57,7 @@ export function historyTable(all: Forecast[]): (string | number | undefined)[][]
 }
 
 export const NUMERIC_COLUMNS = [
-  "question", "file", "topic", "market", "status", "unit", "step", "min", "max", "levels", "quantiles", "quantiles_initial",
+  "question", "file", "topic", "market", "status", "kind", "unit", "step", "min", "max", "levels", "quantiles", "quantiles_initial",
   "created", "resolves", "resolved", "result_value", "result_low", "result_high", "updates", "in_80", "in_50", "pit",
   "your_rps", "market_rps", "excluded", "blind",
 ] as const;
@@ -65,10 +65,15 @@ export const NUMERIC_COLUMNS = [
 export const NUMERIC_HISTORY_COLUMNS = ["question", "file", "time", "quantiles", "market_median"] as const;
 
 const nums = (xs: number[] | undefined) => xs?.map((x) => clean(x)).join("; ");
+/** Points as a cell: numbers, or a date forecast's as YYYY-MM-DD. */
+const pts = (f: NumericForecast, xs: number[] | undefined) => xs?.map((x) => cellX(f, x)).join("; ");
+/** One value as a cell (a date as YYYY-MM-DD). */
+const one = (f: NumericForecast, x: number | undefined) => (x === undefined ? undefined : cellX(f, x));
 
 /**
- * One row per number forecast. `levels` are the probabilities of your points ("0.1; 0.5; 0.9"), `quantiles`
- * the points at them. `in_80` / `in_50` say whether the answer was inside your 80% and 50% ranges (1 / 0, or
+ * One row per number or date forecast (`kind`). `levels` are the probabilities of your points ("0.1; 0.5;
+ * 0.9"), `quantiles` the points at them (dates as YYYY-MM-DD, with the result in `result_value` /
+ * `result_low` / `result_high` the same way; a date forecast has no unit or step). `in_80` / `in_50` say whether the answer was inside your 80% and 50% ranges (1 / 0, or
  * the share of the time in the time-weighted mode), `pit` where it fell in your latest forecast (0–1), and
  * `your_rps` / `market_rps` the ranked probability scores against the market.
  */
@@ -77,9 +82,10 @@ export function numericTable(all: NumericForecast[], mode: ScoringMode): (string
     const s = scoreNumeric(f, mode);
     const r = f.result;
     return [
-      f.question, f.path, f.topic, f.market ? specToString(f.market) : undefined, f.status, f.unit || undefined, f.step, f.min, f.max,
-      nums(f.levels), nums(f.qs), nums(f.qsInitial), f.created, f.resolves, f.resolvedOn,
-      r && "value" in r ? r.value : undefined, r && !("value" in r) ? r.lo : undefined, r && !("value" in r) ? r.hi : undefined,
+      f.question, f.path, f.topic, f.market ? specToString(f.market) : undefined, f.status, f.kind, f.unit || undefined,
+      f.kind === "date" ? undefined : f.step, f.min, f.max,
+      nums(f.levels), pts(f, f.qs), pts(f, f.qsInitial), f.created, f.resolves, f.resolvedOn,
+      one(f, r && "value" in r ? r.value : undefined), one(f, r && !("value" in r) ? r.lo : undefined), one(f, r && !("value" in r) ? r.hi : undefined),
       f.history.filter((h) => h.t > 0).length, p4(s?.in80), p4(s?.in50), p4(s?.pit), p4(s?.you), p4(s?.market),
       f.excluded ? "yes" : "", f.blind ? "yes" : "",
     ];
@@ -87,14 +93,17 @@ export function numericTable(all: NumericForecast[], mode: ScoringMode): (string
   return [[...NUMERIC_COLUMNS], ...rows];
 }
 
-/** One row per committed number forecast, with the market's median at that moment when it had a reading. */
+/**
+ * One row per committed number or date forecast, with the market's median at that moment when it had a
+ * reading ("after YYYY-MM-DD" when a date market's median is past its last deadline).
+ */
 export function numericHistoryTable(all: NumericForecast[]): (string | number | undefined)[][] {
   const rows: (string | number | undefined)[][] = [];
   for (const f of [...all].sort((a, b) => a.path.localeCompare(b.path))) {
     for (const h of f.history) {
       if (h.t <= 0) continue;
       const med = marketMedian(h.mkt);
-      rows.push([f.question, f.path, stamp(h.t), nums(h.qs), med !== undefined ? clean(med) : undefined]);
+      rows.push([f.question, f.path, stamp(h.t), pts(f, h.qs), med !== undefined ? cellX(f, med, h.mkt) : undefined]);
     }
   }
   return [[...NUMERIC_HISTORY_COLUMNS], ...rows];

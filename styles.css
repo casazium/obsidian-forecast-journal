@@ -128,6 +128,8 @@
 .fj-fc-dot.is-observed { fill: var(--background-primary); stroke: var(--fj-market); }
 .fj-fc-label { fill: var(--text-normal); font-size: 11px; }
 .fj-fc-end { stroke: var(--text-faint); stroke-width: 1; }
+.fj-fc-today { stroke: var(--text-faint); stroke-width: 1; stroke-dasharray: 2 3; }
+.fj-fc-swatch.is-today { border-top: 1px dashed var(--text-faint); }
 .fj-fc-cross { stroke: var(--text-faint); stroke-width: 1; opacity: 0; }
 .fj-fc-cross.is-visible { opacity: 1; }
 .fj-fc .fj-svg:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; border-radius: var(--radius-s); }
@@ -245,6 +247,7 @@ ul.fj-attn.fj-attn > li, ul.fj-attn-reasons.fj-attn-reasons > li { margin-inline
 .fj-points { display: flex; gap: var(--size-4-2); flex-wrap: wrap; }
 .fj-point { display: flex; flex-direction: column; gap: 2px; }
 .fj-point input { width: 6.5em; }
+.fj-points .fj-point input[type="date"] { width: 10.5em; }
 .fj-point-label { font-size: var(--font-ui-smaller); }
 .fj-buckets-wrap { margin: var(--size-4-2) 0; }
 .fj-buckets td.fj-num { white-space: nowrap; }

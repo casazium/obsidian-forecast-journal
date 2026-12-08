@@ -2,6 +2,7 @@
 //   node tests/run.mjs              unit tests (offline)
 //   node tests/run.mjs --coverage   unit tests + coverage report; fails below the thresholds
 //   node tests/run.mjs --live       also the live checks against the real Kalshi / Polymarket APIs
+//   node tests/run.mjs --zones      unit tests once per time zone in ZONES (dates and stamps are local)
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -30,6 +31,16 @@ if (coverage) {
     "--test-coverage-branches=98",
     "--test-coverage-functions=100",
   );
+}
+// Behind New York (DST), UTC, ahead of it by a whole day, and a half-hour offset.
+const ZONES = ["America/Los_Angeles", "UTC", "Pacific/Auckland", "Asia/Kolkata"];
+if (process.argv.includes("--zones")) {
+  for (const tz of ZONES) {
+    console.log(`\n# TZ=${tz}`);
+    const r = spawnSync(process.execPath, [...args, "--test-reporter=dot", ...files], { stdio: "inherit", cwd: root, env: { ...process.env, TZ: tz } });
+    if (r.status !== 0) { console.error(`Failed under TZ=${tz}`); process.exit(r.status ?? 1); }
+  }
+  process.exit(0);
 }
 const r = spawnSync(process.execPath, [...args, ...files], { stdio: "inherit", cwd: root });
 process.exit(r.status ?? 1);

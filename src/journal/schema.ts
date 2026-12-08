@@ -244,8 +244,8 @@ const isMultiFm = (fm: Record<string, unknown>) => fm.options !== undefined && f
 /** Build a Forecast from frontmatter, or null if this note isn't a (valid) forecast. */
 export function fromFrontmatter(path: string, basename: string, fm: Record<string, unknown> | undefined): Forecast | null {
   if (!fm || (str(fm.type) ?? "").toLowerCase() !== "forecast") return null;
-  // Numeric forecasts (`kind: number`) are their own type: see numeric-note.ts.
-  if (typeof fm.kind === "string" && fm.kind.trim().toLowerCase() === "number") return null;
+  // Number and date forecasts (`kind: number` / `kind: date`) are their own type: see numeric-note.ts.
+  if (typeof fm.kind === "string" && ["number", "date"].includes(fm.kind.trim().toLowerCase())) return null;
   if (isMultiFm(fm)) return multiFromFrontmatter(path, basename, fm);
   const forecast = prob(fm.forecast);
   if (forecast === undefined) return null;

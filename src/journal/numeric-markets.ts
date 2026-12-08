@@ -26,6 +26,8 @@ export interface RangeMarket {
   iv: Interval;
   p?: number;
   state: AnswerState;
+  /** Date ladders: when it closed (ms), if it has. */
+  closedAt?: number;
 }
 
 export interface RangeSource {
@@ -43,13 +45,34 @@ export interface RangeSource {
   value?: number;
   endDate?: string;
   url?: string;
+  /**
+   * A date ladder ("…by Dec 31, 2026?", "Before Jan 1, 2029"): answers are day numbers, and `today` is the
+   * day it was read (where you are). Its CDF starts there and is open after the last deadline.
+   */
+  dates?: { today: number };
+  /** Date ladders: markets left out as stale (past their deadline and never settled). */
+  dropped?: string[];
 }
 
 /**
  * The market's CDF: P(answer ≤ edge) at each edge, edges increasing, values non-decreasing. `lo` / `hi`:
  * the outer edges of closed lowest / highest ranges (nothing below / above them), when there are any.
  */
-export interface MarketCdf { edges: number[]; cum: number[]; lo?: number; hi?: number }
+export interface MarketCdf {
+  edges: number[];
+  cum: number[];
+  lo?: number;
+  hi?: number;
+  /**
+   * Dates: the market says nothing about how late after its last deadline, so there's no outer edge above
+   * it. `marketQuantile` is Infinity past the last edge and `marketCdfAt` stays at the last edge's value
+   * (a lower bound) beyond it. One edge is enough, with `lo` (the day of the reading) below it.
+   */
+  openTop?: boolean;
+}
+
+/** Enough of a reading for a median and a band: two edges, or one with a date market's lower end. */
+export const readable = (c: MarketCdf): boolean => c.edges.length >= (c.openTop && c.lo !== undefined ? 1 : 2);
 
 /** The market's prices may add up to this far from 100% before an event is refused. */
 export const BRACKET_SUM_RANGE: [number, number] = [0.8, 1.2];
@@ -264,26 +287,44 @@ export function marketCdf(src: RangeSource, step: number): MarketCdf | string {
     const last = merged[merged.length - 1];
     if (last && tol(last.e, p.e)) { last.c += p.c; last.n++; } else merged.push({ ...p, n: 1 });
   }
+  if (src.dates) {
+    if (!merged.length) return "None of this event's deadlines are still trading.";
+    const cum = isotonic(merged.map((m) => m.c / m.n)).map((c) => clean(Math.min(1, Math.max(0, c))));
+    const edges = merged.map((m) => m.e);
+    return { edges, cum, lo: dateFloor(src.dates.today, edges), openTop: true };
+  }
   if (merged.length < 2) return "This event has fewer than two thresholds still trading.";
   const cum = isotonic(merged.map((m) => m.c / m.n)).map((c) => clean(Math.min(1, Math.max(0, c))));
   return { edges: merged.map((m) => m.e), cum };
 }
 
-/** The edges where the market isn't already all but certain (LIVE_EDGE ≤ P ≤ 1 − LIVE_EDGE). */
+/**
+ * A date market's lower end: the day it was read (from half a day before it), kept below its first
+ * deadline (which can be today, or, ahead of New York, look like yesterday).
+ */
+export const dateFloor = (today: number, edges: number[]): number => Math.min(today - 0.5, edges[0] - 1);
+
+/** The edges where the market isn't already all but certain (LIVE_EDGE ≤ P ≤ 1 − LIVE_EDGE). A date market keeps its lower end and open top. */
 export function liveEdges(c: MarketCdf): MarketCdf {
   const keep = c.cum.map((x) => x >= LIVE_EDGE - 1e-12 && x <= 1 - LIVE_EDGE + 1e-12);
-  return { edges: c.edges.filter((_, i) => keep[i]), cum: c.cum.filter((_, i) => keep[i]) };
+  const out: MarketCdf = { edges: c.edges.filter((_, i) => keep[i]), cum: c.cum.filter((_, i) => keep[i]) };
+  if (c.openTop) {
+    out.openTop = true;
+    if (c.lo !== undefined && out.edges.length) out.lo = Math.min(c.lo, out.edges[0] - 1);
+  }
+  return out;
 }
 
 /** The outer edges below the first and above the last: closed ends, else as wide as the neighbouring range. */
 function outer(c: MarketCdf): [number, number] {
   const e = c.edges, n = e.length;
-  return [c.lo ?? e[0] - (e[1] - e[0]), c.hi ?? e[n - 1] + (e[n - 1] - e[n - 2])];
+  return [c.lo ?? e[0] - (e[1] - e[0]), c.openTop ? Infinity : c.hi ?? e[n - 1] + (e[n - 1] - e[n - 2])];
 }
 
 /**
  * The market's value at probability p: linear inside each range, including the outer ones (from a
- * closed end, or a range as wide as its neighbour). Needs at least two edges.
+ * closed end, or a range as wide as its neighbour). Needs a `readable` CDF. Infinity past a date
+ * market's last deadline.
  */
 export function marketQuantile(c: MarketCdf, p: number): number {
   const e = [outer(c)[0], ...c.edges, outer(c)[1]], cum = [0, ...c.cum, 1];

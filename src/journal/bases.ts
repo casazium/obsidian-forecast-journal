@@ -2,8 +2,8 @@ import { App, TFile, normalizePath } from "obsidian";
 
 /**
  * A ready-made Obsidian Bases view of every forecast note: open ones by resolve date, overdue ones,
- * resolved ones with Brier scores, and everything by topic. Number forecasts show their points
- * ("3.4 / 3.75 / 4.1 %") and answer, without a Brier score. Bases can't read the history, so the Brier
+ * resolved ones with Brier scores, and everything by topic. Number and date forecasts show
+ * their points ("3.4 / 3.75 / 4.1 %", "2027-02-15 / 2027-05-01 / 2027-10-01") and answer, without a Brier score. Bases can't read the history, so the Brier
  * columns score your last forecast; the dashboard has the time-weighted scores.
  */
 export const BASE_FILE = `# Forecast Journal: every note with type: forecast. Edit freely; the plugin won't overwrite it.
@@ -11,8 +11,8 @@ filters:
   and:
     - 'type == "forecast"'
 formulas:
-  you: 'if(forecast.isType("number"), (forecast * 100).round() + "%", if(kind == "number", quantiles.join(" / ") + if(value_unit, " " + value_unit, ""), "multiple choice"))'
-  answer: 'if(kind == "number", if(result_value.isType("number"), result_value + if(value_unit, " " + value_unit, ""), result_range.join(" – ")), result)'
+  you: 'if(forecast.isType("number"), (forecast * 100).round() + "%", if(kind == "number", quantiles.join(" / ") + if(value_unit, " " + value_unit, ""), if(kind == "date", quantiles.join(" / "), "multiple choice")))'
+  answer: 'if(kind == "number", if(result_value.isType("number"), result_value + if(value_unit, " " + value_unit, ""), result_range.join(" – ")), if(kind == "date", if(result_date, result_date, result_range.join(" – ")), result))'
   market: 'if(market_p.isType("number"), (market_p * 100).round() + "%", "")'
   gap: 'if(forecast.isType("number") && market_p.isType("number"), ((forecast - market_p) * 100).round(), "")'
   outcome: 'if(result == "yes", 1, if(result == "no", 0, ""))'

@@ -24,6 +24,12 @@ export interface Dist {
   step: number;
   min?: number;
   max?: number;
+  /**
+   * Dates only: nothing can happen before this (the day the points were given, less half a day). Below
+   * your lowest point the chance ramps up linearly from here instead of the exponential tail, so no chance
+   * goes on days already past. Ignored when it isn't below your lowest point.
+   */
+  floor?: number;
 }
 
 /** A known answer: the exact value, or the range it's known to lie in (either end may be open). */
@@ -121,6 +127,9 @@ function knots(d: Dist): Knot[] {
   return ks;
 }
 
+/** A floor that's below the lowest knot (else the exponential tail is used). */
+const hasFloor = (d: Dist, first: Knot) => d.floor !== undefined && d.floor < first.x;
+
 /** Density of the first (or last) segment that has width, for the tail beyond it. */
 function tailDensity(ks: Knot[], left: boolean): number {
   const order = left ? ks.map((_, i) => i).slice(0, -1) : ks.map((_, i) => i).slice(0, -1).reverse();
@@ -137,6 +146,7 @@ export function cdf(d: Dist, x: number): number {
   if (d.max !== undefined && x >= d.max) return 1;
   const ks = knots(d);
   const first = ks[0], last = ks[ks.length - 1];
+  if (x < first.x && hasFloor(d, first)) return x <= d.floor! ? 0 : (first.p * (x - d.floor!)) / (first.x - d.floor!);
   if (x < first.x) return first.p * Math.exp(((x - first.x) * tailDensity(ks, true)) / first.p);
   if (x >= last.x) return 1 - (1 - last.p) * Math.exp((-(x - last.x) * tailDensity(ks, false)) / (1 - last.p));
   let i = 0;
@@ -150,7 +160,8 @@ export function quantile(d: Dist, p: number): number {
   const ks = knots(d);
   const first = ks[0], last = ks[ks.length - 1];
   let x: number;
-  if (p <= first.p) x = first.x + (first.p * Math.log(Math.max(p, 1e-12) / first.p)) / tailDensity(ks, true);
+  if (p <= first.p && hasFloor(d, first)) x = d.floor! + ((first.x - d.floor!) * Math.max(p, 0)) / first.p;
+  else if (p <= first.p) x = first.x + (first.p * Math.log(Math.max(p, 1e-12) / first.p)) / tailDensity(ks, true);
   else if (p >= last.p) x = last.x - ((1 - last.p) * Math.log(Math.max(1 - p, 1e-12) / (1 - last.p))) / tailDensity(ks, false);
   else {
     let i = 0;

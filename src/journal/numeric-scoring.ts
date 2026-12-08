@@ -1,5 +1,5 @@
 import { NumericResult, cdf, central, inRange, pit, pitHistogram, rps } from "./numeric";
-import { MarketCdf, marketCdfAt } from "./numeric-markets";
+import { MarketCdf, marketCdfAt, readable } from "./numeric-markets";
 import { NumericForecast, NumericPoint, distOf } from "./numeric-note";
 import { ScoringMode, wilson } from "./scoring";
 
@@ -24,7 +24,7 @@ function weights(f: NumericForecast, h: NumericPoint[]): number[] {
 /** RPS of you and the market at one point, on the market's edges then; undefined without a market reading. */
 export function pointRps(f: NumericForecast, pt: NumericPoint, r: NumericResult): { you: number; market: number } | undefined {
   if (!pt.mkt?.edges.length) return undefined;
-  const d = distOf(f, pt.qs);
+  const d = distOf(f, pt.qs, pt.t);
   const you = rps((e) => cdf(d, e), pt.mkt.edges, r);
   const cum = new Map(pt.mkt.edges.map((e, i) => [e, pt.mkt!.cum[i]]));
   const market = rps((e) => cum.get(e)!, pt.mkt.edges, r);
@@ -67,10 +67,10 @@ export function scoreNumeric(f: NumericForecast, mode: ScoringMode): NumericScor
   const h = [...f.history].sort((a, b) => a.t - b.t);
   const w = weights(f, h);
   const [l80, h80] = central(0.8), [l50, h50] = central(0.5);
-  const cover = (qs: number[], lo: number, hi: number) => as01(inRange(distOf(f, qs), r, lo, hi));
+  const cover = (pt: NumericPoint, lo: number, hi: number) => as01(inRange(distOf(f, pt.qs, pt.t), r, lo, hi));
   const last = h[h.length - 1];
   const lastRps = pointRps(f, last, r);
-  const latest = { you: lastRps?.you, market: lastRps?.market, in80: cover(f.qs, l80, h80), in50: cover(f.qs, l50, h50) };
+  const latest = { you: lastRps?.you, market: lastRps?.market, in80: cover({ t: last.t, qs: f.qs }, l80, h80), in50: cover({ t: last.t, qs: f.qs }, l50, h50) };
   let active = latest;
   if (mode === "time") {
     const rs = h.map((pt) => pointRps(f, pt, r));
@@ -79,12 +79,12 @@ export function scoreNumeric(f: NumericForecast, mode: ScoringMode): NumericScor
     active = {
       you: anyMarket ? weighted(w, rs.map((x) => x?.you)) : undefined,
       market: anyMarket ? weighted(w, rs.map((x) => x?.market)) : undefined,
-      in80: weighted(w, h.map((pt) => cover(pt.qs, l80, h80))),
-      in50: weighted(w, h.map((pt) => cover(pt.qs, l50, h50))),
+      in80: weighted(w, h.map((pt) => cover(pt, l80, h80))),
+      in50: weighted(w, h.map((pt) => cover(pt, l50, h50))),
     };
   }
   return {
-    f, result: r, pit: pit(distOf(f), r),
+    f, result: r, pit: pit(distOf(f, f.qs, last.t), r),
     in80: active.in80, in50: active.in50,
     ...(active.you !== undefined && active.market !== undefined ? { you: active.you, market: active.market } : {}),
     latest, points: h.length, late: false,
@@ -125,6 +125,11 @@ export interface NumericSummary {
   /** Your 80% and 50% ranges: how often they held the answer (should be about 80% and 50%). Late ones left out. */
   cover80: Coverage;
   cover50: Coverage;
+  /**
+   * Resolved on time but left out of the 80% coverage: the answer is only known as a range that straddles
+   * your range's edge (typically a date forecast resolved "not by …").
+   */
+  undetermined: number;
   /** Where answers fell in your distributions, in 5 bins (a flat histogram is well calibrated). */
   pits: number[];
   pitBins: number[];
@@ -156,6 +161,7 @@ export function summarizeNumeric(everything: NumericForecast[], mode: ScoringMod
     late: scored.length - onTime.length,
     scored,
     cover80: coverage(onTime.map((s) => s.in80)),
+    undetermined: onTime.filter((s) => s.in80 === undefined).length,
     cover50: coverage(onTime.map((s) => s.in50)),
     pits,
     pitBins: pitHistogram(pits, 5),
@@ -167,9 +173,12 @@ export function summarizeNumeric(everything: NumericForecast[], mode: ScoringMod
   };
 }
 
-/** The market's chance that the answer lands in your 80% range (for "the market moved" reminders). */
+/**
+ * The market's chance that the answer lands in your 80% range (for "the market moved" reminders). For a
+ * date market whose deadlines end inside your range, its chance up to the last deadline.
+ */
 export function marketInRange(f: NumericForecast, c: MarketCdf, qs: number[] = f.qs): number | undefined {
-  if (c.edges.length < 2) return undefined;
+  if (!readable(c)) return undefined;
   const h = f.step / 2;
   return marketCdfAt(c, qs[qs.length - 1] + h) - marketCdfAt(c, qs[0] - h);
 }

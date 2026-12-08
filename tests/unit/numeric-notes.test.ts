@@ -287,7 +287,7 @@ describe("updateNumeric", () => {
   it("refuses notes that aren't open numeric forecasts, and bad points", async () => {
     const app = new FakeApp();
     const yesno = app.add("F/y.md", { type: "forecast", forecast: 0.4 });
-    await assert.rejects(updateNumeric(app as never, yesno, [1, 2, 3]), /Not a number forecast/);
+    await assert.rejects(updateNumeric(app as never, yesno, [1, 2, 3]), /Not a number or date forecast/);
     const done = app.add("F/d.md", base({ status: "resolved", result_value: 3.7 }));
     await assert.rejects(updateNumeric(app as never, done, [1, 2, 3]), /already resolved/);
     const file = app.add("F/c.md", base());
@@ -357,7 +357,7 @@ describe("resolveNumeric", () => {
     await assert.rejects(resolveNumeric(app as never, file, {}, "manual"), /as a number/);
     await assert.rejects(resolveNumeric(app as never, file, { lo: 5, hi: 4 }, "manual"), /low end is above/);
     const yesno = app.add("F/y.md", { type: "forecast", forecast: 0.4 });
-    await assert.rejects(resolveNumeric(app as never, yesno, { value: 1 }, "manual"), /Not a number forecast/);
+    await assert.rejects(resolveNumeric(app as never, yesno, { value: 1 }, "manual"), /Not a number or date forecast/);
     assert.equal(app.fm("F/c.md").status, "open");
   });
 });
@@ -386,20 +386,20 @@ describe("shared commands on numeric notes", () => {
 
 describe("text", () => {
   it("describes your points and answers", () => {
-    assert.equal(rangeText([3.4, 3.75, 4.1], "%", 0.01), "3.4 – 4.1% (median 3.75%)");
-    assert.equal(rangeText([12000, 15000, 19000], "cars", 100), "12,000 – 19,000 cars (median 15,000 cars)");
-    assert.equal(rangeText([60, 64, 70], "°F", 1), "60 – 70°F (median 64°F)");
-    assert.equal(rangeText([1, 2, 3], "$", 1), "$1 – $3 (median $2)");
-    assert.equal(rangeText([-3, -1, 2], "%", 1), "-3 – 2% (median -1%)");
-    assert.equal(rangeText([1, 2, 3, 4, 5], "%", 1), "1 / 2 / 3 / 4 / 5%");
-    assert.equal(rangeText([1, 2, 3, 4, 5], "$", 1), "$1 / $2 / $3 / $4 / $5");
-    assert.equal(rangeText([4, 4, 4], "%", 0.25), "4%");
-    assert.equal(rangeText([1, 2, 3, 4, 5], "", 1), "1 / 2 / 3 / 4 / 5");
-    assert.equal(resultText({ value: 67 }, "°F", 1), "67°F");
-    assert.equal(resultText({ lo: 66, hi: 67 }, "°F", 1), "66°F – 67°F");
-    assert.equal(resultText({ lo: 4.4 }, "%", 0.1), "4.4% or more");
-    assert.equal(resultText({ hi: 38000 }, "", 0), "38,000 or less");
-    assert.equal(resultText({}, "", 0), "unknown");
+    assert.equal(rangeText([3.4, 3.75, 4.1], { unit: "%", step: 0.01 }), "3.4 – 4.1% (median 3.75%)");
+    assert.equal(rangeText([12000, 15000, 19000], { unit: "cars", step: 100 }), "12,000 – 19,000 cars (median 15,000 cars)");
+    assert.equal(rangeText([60, 64, 70], { unit: "°F", step: 1 }), "60 – 70°F (median 64°F)");
+    assert.equal(rangeText([1, 2, 3], { unit: "$", step: 1 }), "$1 – $3 (median $2)");
+    assert.equal(rangeText([-3, -1, 2], { unit: "%", step: 1 }), "-3 – 2% (median -1%)");
+    assert.equal(rangeText([1, 2, 3, 4, 5], { unit: "%", step: 1 }), "1 / 2 / 3 / 4 / 5%");
+    assert.equal(rangeText([1, 2, 3, 4, 5], { unit: "$", step: 1 }), "$1 / $2 / $3 / $4 / $5");
+    assert.equal(rangeText([4, 4, 4], { unit: "%", step: 0.25 }), "4%");
+    assert.equal(rangeText([1, 2, 3, 4, 5], { unit: "", step: 1 }), "1 / 2 / 3 / 4 / 5");
+    assert.equal(resultText({ value: 67 }, { unit: "°F", step: 1 }), "67°F");
+    assert.equal(resultText({ lo: 66, hi: 67 }, { unit: "°F", step: 1 }), "66°F – 67°F");
+    assert.equal(resultText({ lo: 4.4 }, { unit: "%", step: 0.1 }), "4.4% or more");
+    assert.equal(resultText({ hi: 38000 }, { unit: "", step: 0 }), "38,000 or less");
+    assert.equal(resultText({}, { unit: "", step: 0 }), "unknown");
     assert.equal(marketMedian(undefined), undefined);
     assert.equal(marketMedian({ edges: [1], cum: [0.5] }), undefined);
     near(marketMedian({ edges: [1, 2], cum: [0.25, 0.75] }), 1.5);
@@ -658,6 +658,6 @@ describe("numeric CSV", () => {
     assert.equal(paths.length, 4);
     assert.match(paths[2], /F\/Forecast export \d{4}-\d{2}-\d{2} numbers\.csv$/);
     assert.match(paths[3], /numbers history\.csv$/);
-    assert.match(app.read(paths[2]), /^question,file,topic,market,status,unit/);
+    assert.match(app.read(paths[2]), /^question,file,topic,market,status,kind,unit/);
   });
 });

@@ -3,6 +3,7 @@ import { biggestMove } from "./events";
 import { ownPoints } from "./scoring";
 import { NumericForecast } from "./numeric-note";
 import { marketInRange } from "./numeric-scoring";
+import { dayOf, fmtDate } from "./dates";
 
 /** Latest market price seen by a background check, per forecast path. */
 export interface Observed {
@@ -15,6 +16,11 @@ export interface Observed {
   ps?: number[];
   /** ms */
   at: number;
+  /**
+   * Date forecasts: the market's last deadline (YYYY-MM-DD) once every deadline has settled NO. It
+   * hasn't happened by then, but when it does is still to come, so that's yours to resolve.
+   */
+  ended?: string;
 }
 
 export interface AttentionSettings {
@@ -142,16 +148,20 @@ export function numericAttention(
     const snoozedUntil = snoozed[f.path];
     const quiet = !!snoozedUntil && snoozedUntil > today;
     dateReasons(reasons, f.resolves, today, quiet, s);
+    const obs = observed[f.path];
+    if (f.kind === "date" && obs?.ended) {
+      reasons.push({ kind: "overdue", text: `Market ended: not by ${fmtDate(dayOf(obs.ended) ?? 0)}. Resolve it ("not by"), or keep it open until it happens` });
+    }
     if (!quiet) {
       const last = f.history[f.history.length - 1];
-      const obs = observed[f.path];
       const before = last.mkt ? marketInRange(f, last.mkt, last.qs) : undefined;
       if (obs && before !== undefined && obs.at > last.t) {
         const moved = Math.round((obs.p - before) * 100);
         if (Math.abs(moved) >= s.driftPoints) {
+          const what = f.kind === "date" ? "it happens within your 80% range (as far as its deadlines go)" : "the answer lands in your 80% range";
           reasons.push({
             kind: "drift",
-            text: `Market moved: its chance the answer lands in your 80% range went ${moved > 0 ? "up" : "down"} ${Math.abs(moved)} pts since your last forecast (${fmtPct(before)} → ${fmtPct(obs.p)})`,
+            text: `Market moved: its chance ${what} went ${moved > 0 ? "up" : "down"} ${Math.abs(moved)} pts since your last forecast (${fmtPct(before)} → ${fmtPct(obs.p)})`,
           });
         }
       }

@@ -2,6 +2,8 @@ import { App, MarkdownRenderChild, TFile, debounce } from "obsidian";
 import { Observed } from "./attention";
 import { BandStep, ChartFrame, ChartModel, ChartPoint, NumericChartModel, buildChartModel, buildNumericChartModel, chartFrame, pointAt, spreadLabels, timeTicks } from "./chart-model";
 import { fmtValue } from "./numeric";
+import { fmtDate, localDay } from "./dates";
+import { fmtX } from "./scale";
 import { NumericForecast } from "./numeric-note";
 import { numericForFile, rangeText, resultText } from "./numeric-store";
 import { stamp } from "./history";
@@ -330,7 +332,7 @@ export class ForecastChartBlock extends MarkdownRenderChild {
 }
 
 /** Steps of one value as an SVG path (as stepPath, for a band's edge or median). */
-const bandPath = (steps: BandStep[], key: keyof BandStep, x: (t: number) => number, y: (v: number) => number) =>
+const bandPath = (steps: BandStep[], key: "lo80" | "lo50" | "mid" | "hi50" | "hi80", x: (t: number) => number, y: (v: number) => number) =>
   stepPath(steps.map((s) => ({ from: s.from, to: s.to, p: s[key] })), x, y);
 
 /**
@@ -341,10 +343,29 @@ export function drawNumericChart(el: HTMLElement, m: NumericChartModel, f: Numer
   el.empty();
   el.addClass("fj-fc");
   const base = chartFrame(compact);
-  const v = (x: number) => fmtValue(x, "", f.step);
+  const dates = f.kind === "date";
+  const v = (x: number) => (dates ? fmtDate(x) : fmtValue(x, "", f.step));
+  // A market point past a date market's last deadline is Infinity: say "after" that day.
+  const mv = (x: number, s: BandStep) => (Number.isFinite(x) ? v(x) : `after ${fmtDate(s.last!)}`);
+  const mFull = (x: number, s: BandStep) => (Number.isFinite(x) ? fmtX(f, x) : `after ${fmtDate(s.last!)}`);
+  const tickText = (i: number) => m.yLabels?.[i] ?? v(m.yTicks[i]);
   // Room on the left for the longest value label.
-  const L = Math.max(base.L, 8 + 6.2 * Math.max(...m.yTicks.map((t) => v(t).length)));
-  const g: ChartFrame = { ...base, L, PW: base.W - L - base.R };
+  const L = Math.max(base.L, 8 + 6.2 * Math.max(...m.yTicks.map((_, i) => tickText(i).length)));
+  // The end labels: your latest median, the market's, and the answer (texts here, positions once drawn).
+  const lastYou = m.you[m.you.length - 1].mid;
+  const lastMarket = m.market[m.market.length - 1];
+  const r = m.result;
+  const ends: { text: string; cls: string; at: number }[] = [{ text: `You ${v(lastYou)}`, cls: "is-you", at: lastYou }];
+  if (lastMarket) ends.push({ text: `Market ${mv(lastMarket.mid, lastMarket)}`, cls: "is-market", at: lastMarket.mid });
+  if (r && (r.lo !== undefined || r.hi !== undefined)) {
+    const at = r.lo !== undefined && r.hi !== undefined ? (r.lo + r.hi) / 2 : (r.lo ?? r.hi)!;
+    const text = dates && f.result ? resultText(f.result, f)
+      : r.lo === r.hi ? v(at) : r.lo === undefined ? `≤${v(r.hi!)}` : r.hi === undefined ? `≥${v(r.lo)}` : `${v(r.lo)}–${v(r.hi)}`;
+    ends.push({ text: `Answer ${text}`, cls: "is-result", at });
+  }
+  // Room on the right for the longest of them (dates run long: "Market after Jun 30, 2027"), within reason.
+  const R = Math.min(Math.max(base.R, 12 + 6.2 * Math.max(...ends.map((e) => e.text.length))), base.W * 0.4);
+  const g: ChartFrame = { ...base, L, R, PW: base.W - L - R };
   const { W, H, T, PW, PH } = g;
   const hasMarket = m.market.length > 0;
 
@@ -354,8 +375,9 @@ export function drawNumericChart(el: HTMLElement, m: NumericChartModel, f: Numer
     item.createSpan({ cls: `fj-fc-swatch ${cls}` });
     item.createSpan({ text: name });
   };
-  key("is-you", "Your median");
+  key("is-you", dates ? "Your median date" : "Your median");
   key("is-band", "Your 50% and 80% ranges");
+  if (m.today) key("is-today", "Today (nothing can happen before it)");
   if (hasMarket) key("is-market", "Market median and 80% (dashed)");
   if (m.result) key("is-result", "Answer");
   if (f.unit) legend.createSpan({ cls: "fj-muted fj-fc-note", text: `Values in ${f.unit}.` });
@@ -365,13 +387,17 @@ export function drawNumericChart(el: HTMLElement, m: NumericChartModel, f: Numer
   const y = (val: number) => T + (1 - (Math.min(Math.max(val, m.y0), m.y1) - m.y0) / (m.y1 - m.y0)) * PH;
   const svg = svgEl("svg", {
     viewBox: `0 0 ${W} ${H}`, class: "fj-svg", role: "img", tabindex: 0,
-    "aria-label": `Your range for the answer${hasMarket ? " and the market's" : ""} over time, ${m.you.length} forecast${m.you.length === 1 ? "" : "s"}. Use the arrow keys to step through them; the table below has every value.`,
+    "aria-label": `Your ${dates ? "dates" : "range for the answer"}${hasMarket ? " and the market's" : ""} over time, ${m.you.length} forecast${m.you.length === 1 ? "" : "s"}. Use the arrow keys to step through them; the table below has every value.`,
   });
   wrap.appendChild(svg);
 
-  for (const t of m.yTicks) {
+  m.yTicks.forEach((t, i) => {
     svgEl("line", { x1: L, x2: L + PW, y1: y(t), y2: y(t), class: "fj-grid" }, svg);
-    svgEl("text", { x: L - 6, y: y(t) + 3.5, class: "fj-axis-label", "text-anchor": "end" }, svg).textContent = v(t);
+    svgEl("text", { x: L - 6, y: y(t) + 3.5, class: "fj-axis-label", "text-anchor": "end" }, svg).textContent = tickText(i);
+  });
+  if (m.today) {
+    // Where today was, as time passes: the date of each moment.
+    svgEl("line", { x1: x(m.t0), x2: x(m.t1), y1: y(localDay(m.t0)), y2: y(localDay(m.t1)), class: "fj-fc-today" }, svg);
   }
   timeTicks(m.t0, m.t1, g.maxTicks).forEach((tk, i) => {
     const anchor = i === 0 && x(tk.t) - L < 20 ? "start" : "middle";
@@ -403,15 +429,7 @@ export function drawNumericChart(el: HTMLElement, m: NumericChartModel, f: Numer
   svgEl("path", { d: bandPath(m.you, "mid", x, y), class: "fj-fc-line is-you" }, svg);
   for (const s of m.you) svgEl("circle", { cx: x(s.from), cy: y(s.mid), r: 4, class: "fj-fc-dot is-you" }, svg);
 
-  const lastYou = m.you[m.you.length - 1].mid;
-  const labels: { text: string; cls: string; y: number }[] = [{ text: `You ${v(lastYou)}`, cls: "is-you", y: y(lastYou) }];
-  const lastMarket = m.market[m.market.length - 1];
-  if (lastMarket) labels.push({ text: `Market ${v(lastMarket.mid)}`, cls: "is-market", y: y(lastMarket.mid) });
-  const r = m.result;
-  if (r && (r.lo !== undefined || r.hi !== undefined)) {
-    const at = r.lo !== undefined && r.hi !== undefined ? (r.lo + r.hi) / 2 : (r.lo ?? r.hi)!;
-    labels.push({ text: `Answer ${r.lo === r.hi ? v(at) : r.lo === undefined ? `≤${v(r.hi!)}` : r.hi === undefined ? `≥${v(r.lo)}` : `${v(r.lo)}–${v(r.hi)}`}`, cls: "is-result", y: y(at) });
-  }
+  const labels = ends.map((e) => ({ text: e.text, cls: e.cls, y: y(e.at) }));
   const ys = spreadLabels(labels.map((l) => l.y), 13, T + 4, T + PH);
   labels.forEach((l, i) => {
     svgEl("text", { x: L + PW + 8, y: ys[i] + 4, class: `fj-fc-label ${l.cls}` }, svg).textContent = l.text;
@@ -428,9 +446,9 @@ export function drawNumericChart(el: HTMLElement, m: NumericChartModel, f: Numer
       rr.createSpan({ text });
     };
     const qs = qsAt(i);
-    row("is-you", `You ${qs ? rangeText(qs, f.unit, f.step) : v(s.mid)}`);
+    row("is-you", `You ${qs ? rangeText(qs, f) : v(s.mid)}`);
     const mk = marketAt(s.from);
-    if (hasMarket) row("is-market", mk ? `Market median ${fmtValue(mk.mid, f.unit, f.step)} · 80%: ${v(mk.lo80)} – ${v(mk.hi80)}` : "Market —");
+    if (hasMarket) row("is-market", mk ? `Market median ${mFull(mk.mid, mk)} · 80%: ${mv(mk.lo80, mk)} – ${mv(mk.hi80, mk)}` : "Market —");
   });
 
   const details = el.createEl("details", { cls: "fj-fc-table" });
@@ -443,11 +461,11 @@ export function drawNumericChart(el: HTMLElement, m: NumericChartModel, f: Numer
     const tr = tb.createEl("tr");
     tr.createEl("td", { text: stamp(s.from), cls: "fj-num" });
     const qs = qsAt(i);
-    tr.createEl("td", { text: qs ? rangeText(qs, f.unit, f.step) : v(s.mid), cls: "fj-num" });
+    tr.createEl("td", { text: qs ? rangeText(qs, f) : v(s.mid), cls: "fj-num" });
     if (hasMarket) {
       const mk = marketAt(s.from);
-      tr.createEl("td", { text: mk ? fmtValue(mk.mid, f.unit, f.step) : "—", cls: "fj-num" });
-      tr.createEl("td", { text: mk ? `${v(mk.lo80)} – ${v(mk.hi80)}` : "—", cls: "fj-num" });
+      tr.createEl("td", { text: mk ? mFull(mk.mid, mk) : "—", cls: "fj-num" });
+      tr.createEl("td", { text: mk ? `${mv(mk.lo80, mk)} – ${mv(mk.hi80, mk)}` : "—", cls: "fj-num" });
     }
   });
   if (m.end.kind !== "now") {
@@ -457,4 +475,4 @@ export function drawNumericChart(el: HTMLElement, m: NumericChartModel, f: Numer
   }
 }
 
-const resultTextFor = (f: NumericForecast) => (f.result ? resultText(f.result, f.unit, f.step) : "");
+const resultTextFor = (f: NumericForecast) => (f.result ? resultText(f.result, f) : "");

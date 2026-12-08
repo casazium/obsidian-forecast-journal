@@ -182,6 +182,71 @@ The chart draws your median with your 50% and 80% ranges shaded, the market's me
 and the answer once known. Number forecasts aren't available as inline `fc` forecasts, and can't be linked
 to a market later.
 
+### Date forecasts
+
+For "when will it happen?" questions ("When will GPT-6 be released?", "When will Arnault step down?"), set
+**Kind** to *Date* in **New forecast**, press *New date forecast* on the dashboard, or run *New date
+forecast*. Pick three dates: your **10% date** (a 1 in 10 chance it happens before then), your **median**
+and your **90% date**, so 8 times in 10 it should happen between the outer two. *Add 25% and 75% dates*
+gives five. Your 10% date can't be in the past.
+
+Your chance starts on the day you make (or update) the forecast: nothing goes on days already gone. From
+there it rises in a straight line to your 10% date, then follows your dates, then tails off after your 90%
+date. As you pick, a table shows your chance before, between and after your dates, beside the market's.
+
+**Linking a date ladder.** Two kinds of event can back a date forecast:
+- Polymarket "…by …?" events, one market per deadline ("by December 31, 2026?"). Each counts up to the end
+  of that day.
+- Kalshi "When will…?" events whose markets are "Before Jan 1, 2029", "Before 2028" or "By 2030". "Before"
+  means by the day before.
+
+*Look up* fills in the question. Blind mode hides the market until you save.
+- A market only says something up to its last deadline. When it puts less than half its chance before
+  then, its median reads "after Dec 31, 2027", and the table shows no market chance for stretches that run
+  past the last deadline. That's common: plenty of these events price "not by the last deadline" at 50% or
+  more. So there's no "start from the market's dates".
+- Deadlines that have passed aren't read as a forecast. A market still unsettled a week after its deadline
+  is left out as stale; the lookup line says how many.
+- **Resolution** is automatic once some deadline has settled YES and every earlier one has settled. The
+  result is the window between the day after the last NO and the first YES deadline, or the exact day when
+  those meet. If a NO settled before its own deadline, or the settlements disagree, it's left to you.
+- **When every deadline settles NO**, the forecast stays open: it hasn't happened yet, but it still might.
+  *Needs attention* says the market ended. **Resolve** offers *not by …* in one click, or enter the date
+  once it happens.
+- **Resolve** by hand takes a date (pick it or type it), a month (`April 2027`), a window (`Apr 1 – Apr 30,
+  2027`), `before May 2027`, or `not by 2027-12-31`. On Polymarket, Resolve also shows roughly when the
+  YES markets closed: usually about when it was confirmed.
+- Refused:
+  - events where only one market can win;
+  - markets that aren't days: meeting names, seasons, weeks, times of day;
+  - two markets with the same deadline;
+  - Polymarket ladders that count down to something *ending* ("ceasefire continues through …?").
+
+In the note, dates are written as `YYYY-MM-DD`:
+```yaml
+type: forecast
+kind: date
+question: When will GPT-6 be released?
+market: polymarket:gpt-6-released-by        # optional
+quantiles: [2027-02-15, 2027-05-01, 2027-10-01]
+quantiles_initial: [2027-02-15, 2027-05-01, 2027-10-01]
+status: open                                # open | resolved | void
+result_date: 2027-04-12                     # once known, or result_range: [2027-04-01, 2027-04-30] ("not by 2027-12-31": [2028-01-01, ])
+history:
+  - "2026-12-07 17:39 · q 2027-02-15 / 2027-05-01 / 2027-10-01 · mkt 2026-12-31:8% 2027-03-31:31% 2027-06-30:55%"
+```
+Each market part gives each deadline's chance that it has happened by then. Date notes have no `forecast`
+or `result` field, so older versions of the plugin skip them.
+
+**Scoring.** Date forecasts are scored like number forecasts, and share the dashboard's section with them:
+your 80% and 50% ranges, where answers fell, and the RPS against the market at its deadlines. An answer
+known only as "not by …" can't say which side of your range it fell on when your 90% date is later. It's
+left out of the ranges and the chart of where answers fell (the tile says how many). It still counts
+against the market.
+
+The chart puts dates up the side, with a dotted line for today. The market's band stops at its last
+deadline.
+
 ### Linking a forecast later
 
 A forecast made without a market can be linked to one afterwards with **Link this forecast to a market**
@@ -261,12 +326,13 @@ linking it inside the block:
 edits) and opens it: an [Obsidian Bases](https://help.obsidian.md/bases) table of every forecast note,
 with views for **Open** (by resolve date), **Due** (open and past their date), **Resolved** (with your and
 the market's Brier and their averages) and **By topic**. Bases can't read the history, so its Brier columns
-score your last forecast only; the dashboard has the time-weighted scores. Multiple-choice and number
+score your last forecast only; the dashboard has the time-weighted scores. Multiple-choice, number and date
 forecasts are listed but not scored there. Needs Obsidian 1.10.3 or later (the command doesn't appear
 before that).
 
 Updates to the plugin never change a base you already have. **Recreate forecasts base** writes the current
-one (with number forecasts' ranges and answers in its columns) and keeps yours as `Forecasts (old).base`.
+one (with number and date forecasts' points and answers in its columns) and keeps yours as `Forecasts
+(old).base`.
 
 ### Practice
 **Practice: forecast a resolved question** shows a popular yes/no question that has already resolved on
@@ -314,9 +380,11 @@ startup a notice summarises the list; click it to open the dashboard. All thresh
     dates, your latest and first probability, the market's, number of updates, your and the market's
     Brier and log scores (per the scoring mode; blank until resolved) and whether it's excluded.
   - `Forecast export YYYY-MM-DD history.csv`: one row per committed forecast (time, you, market).
-  - With number forecasts, two more: `… numbers.csv` (unit, step, bounds, your points, the answer, whether
-    it was in your 80% and 50% ranges, where it fell, your and the market's RPS) and `… numbers history.csv`
-    (each committed set of points, with the market's median then). Points are separated by `; `.
+  - With number or date forecasts, two more: `… numbers.csv` (kind, unit, step, bounds, your points, the
+    answer, whether it was in your 80% and 50% ranges, where it fell, your and the market's RPS) and
+    `… numbers history.csv` (each committed set of points, with the market's median then). Points are
+    separated by `; `. A date forecast's dates are `YYYY-MM-DD`, and a market median past a date market's last
+    deadline is `after YYYY-MM-DD`.
 
   Probabilities are fractions (0.35). Text that a spreadsheet would run as a formula (starting with
   `=`, `+`, `-` or `@`) gets a leading `'`.
@@ -413,10 +481,10 @@ harder than Brier, and is shown against the market's when both were scored.
 ## Network use (disclosure)
 - **Kalshi**: `GET {base}/markets/{ticker}` (public REST). Live embeds poll every 30s (configurable). A
   kalshi.com page link ends in an event ticker: looking it up also reads `GET {base}/events/{ticker}`, which
-  multiple-choice and number forecasts linked to an event also use for lookup, updates and resolution, and
+  multiple-choice, number and date forecasts linked to an event also use for lookup, updates and resolution, and
   event cards poll for their answers' prices.
 - **Polymarket**: `gamma-api.polymarket.com` (market lookup; resolution via `?slug=…&closed=true`, which is
-  not CDN-cached), `gamma-api.polymarket.com/events/slug/{slug}` (events behind multiple-choice and number forecasts,
+  not CDN-cached), `gamma-api.polymarket.com/events/slug/{slug}` (events behind multiple-choice, number and date forecasts,
   and event cards, every 5 minutes while on screen),
   `clob.polymarket.com/midpoint` (current price at forecast time), and the public WebSocket
   `wss://ws-subscriptions-clob.polymarket.com/ws/market` for live embeds.
@@ -444,6 +512,9 @@ harder than Brier, and is shown against the market's when both were scored.
   market probabilities, resolution), `link.ts` + `link-modal.ts` (linking a forecast to a market later:
   checks, matching options to answers, warnings), `numeric.ts` (number forecasts: parsing, formatting, the
   distribution, RPS, coverage), `numeric-markets.ts` (range events as a distribution, resolution),
+  `dates.ts` (date forecasts' calendar dates as day numbers: reading, writing, axis ticks),
+  `date-markets.ts` (date ladders: deadlines, stale markets, resolution), `scale.ts` (how a number or date
+  forecast's values read, everywhere they're shown),
   `numeric-note.ts` + `numeric-store.ts` + `numeric-scoring.ts` (their notes and scores), `numeric-form.ts` +
   `numeric-modal.ts` (their windows), `store.ts` (create / update / link / resolve / import notes), `csv.ts` +
   `export.ts` (CSV export), `importers.ts` (Fatebook / PredictionBook parsers), `bases.ts` (the ready-made

@@ -1,5 +1,7 @@
 import { TFile } from "obsidian";
-import { checkEvent, checkMarket, lookupRange } from "./markets";
+import { checkEvent, checkMarket, lookupDateRange, lookupRange } from "./markets";
+import { dateMarketEnded, dateResolution } from "./date-markets";
+import { isoOf } from "./dates";
 import { JournalHost } from "./modals";
 import { listForecasts, resolveForecast, resolveMulti } from "./store";
 import { marketCdf, rangeResolution } from "./numeric-markets";
@@ -11,7 +13,7 @@ export interface ResolverHost extends JournalHost {
    * Remember the latest market price seen for an open forecast (for drift reminders): one number for
    * yes/no, one per option for multiple choice.
    */
-  recordObserved(path: string, p: number | number[]): void;
+  recordObserved(path: string, p: number | number[] | { ended: string }): void;
   saveState(): Promise<void>;
   notifyChanged(): void;
 }
@@ -75,17 +77,21 @@ export function checkAllResolutions(host: ResolverHost): Promise<CheckReport> {
       }
       await new Promise((res) => window.setTimeout(res, GAP_MS));
     }
-    // Numeric forecasts: their market is a range event (see numeric-markets.ts).
+    // Number and date forecasts: their market is a range event or a date ladder (numeric-markets.ts, date-markets.ts).
     for (const f of listNumeric(host.app).filter((x) => x.status === "open" && x.market)) {
       report.checked++;
       try {
         const file = host.app.vault.getAbstractFileByPath(f.path);
-        const src = await lookupRange(f.market!, host.kalshiBase());
-        const r = rangeResolution(src, f.step);
-        if (r && file instanceof TFile) {
+        const dates = f.kind === "date";
+        const src = dates ? await lookupDateRange(f.market!, host.kalshiBase()) : await lookupRange(f.market!, host.kalshiBase());
+        const r = dates ? dateResolution(src) : rangeResolution(src, f.step);
+        const ended = dates && !r ? dateMarketEnded(src) : undefined;
+        if (ended !== undefined) {
+          host.recordObserved(f.path, { ended: isoOf(ended) });
+        } else if (r && file instanceof TFile) {
           const result = "void" in r ? "void" : r;
           await resolveNumeric(host.app, file, result, f.market!.provider);
-          report.resolved.push({ question: f.question, result: result === "void" ? "void" : resultText(result, f.unit, f.step), path: f.path });
+          report.resolved.push({ question: f.question, result: result === "void" ? "void" : resultText(result, f), path: f.path });
         } else if (!r) {
           const c = marketCdf(src, f.step);
           const inRange = typeof c === "string" ? undefined : marketInRange(f, c);

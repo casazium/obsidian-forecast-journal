@@ -46,7 +46,10 @@ describe("forecasts base", () => {
   it("shows a number forecast's points and answer instead of calling it multiple choice", () => {
     assert.match(base.formulas.you, /if\(kind == "number", quantiles\.join\(" \/ "\)/);
     assert.match(base.formulas.answer, /if\(kind == "number", if\(result_value\.isType\("number"\)/);
-    assert.match(base.formulas.answer, /result_range\.join\(" – "\)\), result\)$/);
+    // Date forecasts too, not "multiple choice".
+    assert.match(base.formulas.you, /if\(kind == "date", quantiles\.join\(" \/ "\), "multiple choice"\)/);
+    assert.match(base.formulas.answer, /if\(kind == "date", if\(result_date, result_date, result_range\.join\(" – "\)\), result\)/);
+    assert.match(base.formulas.answer, /result_range\.join\(" – "\)\), result\)\)$/);
     const resolved = base.views.find((v) => v.name === "Resolved")!;
     assert.equal(resolved.order[1], "formula.answer");
   });

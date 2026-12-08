@@ -292,3 +292,65 @@ describe("scoring", () => {
     assert.deepEqual(pitHistogram([-0.1, 1.2], 2), [1, 1]);
   });
 });
+
+describe("floor (date forecasts: nothing before the day of the forecast)", () => {
+  // Day numbers: forecast made on day 100 (floor 99.5); 10% at 114, median 180, 90% 300.
+  const d = dist([114, 180, 300], { step: 1, floor: 99.5 });
+
+  it("puts no chance before the floor and ramps linearly up to the 10% point", () => {
+    assert.equal(cdf(d, 50), 0);
+    assert.equal(cdf(d, 99.5), 0);
+    near(cdf(d, 99.5 + 7.25), 0.05); // halfway between floor and the 10% point
+    near(cdf(d, 114), 0.1);
+    // The middle and the right tail are as without a floor.
+    const free = dist([114, 180, 300], { step: 1 });
+    for (const x of [114, 150, 180, 250, 300, 400, 800]) near(cdf(d, x), cdf(free, x));
+  });
+
+  it("inverts the ramp in quantile", () => {
+    near(quantile(d, 0.05), 106.75);
+    near(quantile(d, 0.1), 114);
+    assert.equal(quantile(d, 0), 99.5);
+    for (const p of [0.01, 0.03, 0.07, 0.099]) near(cdf(d, quantile(d, p)), p, 1e-9);
+  });
+
+  it("is less chance on past days than the exponential tail gives", () => {
+    const free = dist([114, 180, 300], { step: 1 });
+    assert.ok(cdf(free, 99.5) > 0.03); // ~7% before the forecast was even made
+    assert.equal(cdf(d, 99.5), 0);
+  });
+
+  it("is ignored when it isn't below the lowest point", () => {
+    const free = dist([114, 180, 300], { step: 1 });
+    for (const floor of [114, 120, 500]) {
+      const f = dist([114, 180, 300], { step: 1, floor });
+      for (const x of [50, 100, 113, 114, 200]) near(cdf(f, x), cdf(free, x));
+      near(quantile(f, 0.05), quantile(free, 0.05));
+    }
+  });
+
+  it("is ignored when a tie at the 10% point spreads it back onto the floor", () => {
+    // 10% = 50% = day 100 spread over [99.5, 100.5]: the first knot is the floor itself.
+    const tie = dist([100, 100, 130], { step: 1, floor: 99.5 });
+    const free = dist([100, 100, 130], { step: 1 });
+    for (const x of [90, 99.5, 100, 101, 120]) near(cdf(tie, x), cdf(free, x));
+    assert.ok(Number.isFinite(quantile(tie, 0.05)));
+  });
+
+  it("feeds pit and inRange", () => {
+    // Happened two days after the forecast: low, but in the ramp, not the old tail.
+    const u = pit(d, { value: 102 })!;
+    near(u, (cdf(d, 101.5) + cdf(d, 102.5)) / 2);
+    assert.ok(u > 0 && u < 0.05);
+    assert.equal(inRange(d, { value: 102 }, 0.1, 0.9), false);
+    assert.equal(inRange(d, { value: 150 }, 0.1, 0.9), true);
+    // A window entirely before the floor has no chance at all.
+    assert.equal(pit(d, { lo: 80, hi: 90 }), 0);
+  });
+
+  it("leaves number forecasts (no floor) exactly as they were", () => {
+    const n = dist([3.4, 3.75, 4.1], { step: 0.1 });
+    const same = dist([3.4, 3.75, 4.1], { step: 0.1, floor: undefined });
+    for (const x of [2, 3, 3.4, 3.6, 4.1, 5]) assert.equal(cdf(same, x), cdf(n, x));
+  });
+});
