@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.1
+
+### Fixed
+- A forecast you just made no longer flashes "Not a forecast note" in its chart for a moment while Obsidian
+  reads the new note; it says "Reading the forecast…" until the chart draws.
+
 ## 0.16.0
 
 ### New
