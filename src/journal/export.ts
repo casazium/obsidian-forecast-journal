@@ -8,6 +8,9 @@ import { NumericForecast, ownNumericPoints } from "./numeric-note";
 import { scoreNumeric } from "./numeric-scoring";
 import { cellX, marketMedian } from "./scale";
 import { clean } from "./numeric";
+import { PracticeRecord } from "./practice";
+import { practiceTable, rangePracticeTable } from "./practice-history";
+import { RangePracticeRecord } from "./practice-ranges";
 
 /** Probabilities in the CSV are fractions (0.35), rounded to 4 places; scores to 4 places. */
 const p4 = (x: number | undefined) => (x === undefined ? undefined : Math.round(x * 10000) / 10000);
@@ -110,14 +113,21 @@ export function numericHistoryTable(all: NumericForecast[]): (string | number | 
   return [[...NUMERIC_HISTORY_COLUMNS], ...rows];
 }
 
+/** Your practice answers, for the export: yes/no, and numbers and dates. */
+export interface PracticeExport { yesNo?: PracticeRecord[]; ranges?: RangePracticeRecord[] }
+
 /**
  * Writes the tables next to the dashboard (overwriting today's export if run twice): forecasts and their
- * history, plus two for number forecasts when there are any. Returns the paths.
+ * history, plus two for number forecasts and one for each kind of practice when there are any. Returns
+ * the paths.
  */
-export async function exportCsv(app: App, folder: string, all: Forecast[], mode: ScoringMode, numeric: NumericForecast[] = []): Promise<string[]> {
+export async function exportCsv(
+  app: App, folder: string, all: Forecast[], mode: ScoringMode, numeric: NumericForecast[] = [], practice: PracticeExport = {},
+): Promise<string[]> {
   const dir = normalizePath(folder);
   if (dir && !app.vault.getAbstractFileByPath(dir)) await app.vault.createFolder(dir);
   const base = `${dir ? `${dir}/` : ""}Forecast export ${today()}`;
+  const yesNo = practiceTable(practice.yesNo ?? []), ranges = rangePracticeTable(practice.ranges ?? []);
   const out: [string, string][] = [
     [normalizePath(`${base}.csv`), toCsv(forecastTable(all, mode))],
     [normalizePath(`${base} history.csv`), toCsv(historyTable(all))],
@@ -125,6 +135,9 @@ export async function exportCsv(app: App, folder: string, all: Forecast[], mode:
       [normalizePath(`${base} numbers.csv`), toCsv(numericTable(numeric, mode))],
       [normalizePath(`${base} numbers history.csv`), toCsv(numericHistoryTable(numeric))],
     ] as [string, string][] : []),
+    // Only answers it can read make a row; a header alone isn't worth a file.
+    ...(yesNo.length > 1 ? [[normalizePath(`${base} practice.csv`), toCsv(yesNo)]] as [string, string][] : []),
+    ...(ranges.length > 1 ? [[normalizePath(`${base} practice ranges.csv`), toCsv(ranges)]] as [string, string][] : []),
   ];
   for (const [path, text] of out) {
     const existing = app.vault.getAbstractFileByPath(path);

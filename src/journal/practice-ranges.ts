@@ -376,8 +376,13 @@ const EPS = 1e-9;
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : undefined);
 const as01 = (b: boolean | undefined) => (b === undefined ? undefined : b ? 1 : 0);
 
+/** A record that can be read: three finite points and an answer (older or hand-edited ones may not be). */
+export function readableRangeRecord(r: RangePracticeRecord): boolean {
+  return Array.isArray(r.qs) && r.qs.length === 3 && r.qs.every(Number.isFinite) && !!r.result && typeof r.result === "object";
+}
+
 export function rangePracticeStats(records: RangePracticeRecord[]): RangePracticeStats {
-  const ok = records.filter((r) => Array.isArray(r.qs) && r.qs.length === 3 && r.qs.every(Number.isFinite) && r.result && typeof r.result === "object");
+  const ok = records.filter(readableRangeRecord);
   const scores = ok.map(scoreRangePractice);
   const h2h = scores.filter((s) => s.you !== undefined && s.market !== undefined);
   return {
@@ -423,6 +428,14 @@ function marketText(s: Scale, x: number, c: MarketCdf): string {
   return marketX(s, Number.isFinite(x) && !isDateScale(s) && s.step > 0 ? roundTo(x, s.step / 10) : x, c);
 }
 
+/** The market's reading then, as "median X, 80% range A to B"; undefined without one. */
+export function marketReading(r: RangePracticeRecord): string | undefined {
+  if (!r.mkt) return undefined;
+  const s = scaleOf(r);
+  const x = (p: number) => marketText(s, marketQuantile(r.mkt!, p), r.mkt!);
+  return `median ${x(0.5)}, 80% range ${x(0.1)} to ${x(0.9)}`;
+}
+
 /** The reveal: the answer, your ranges, the market's reading and the score against it. */
 export function rangeRevealLines(r: RangePracticeRecord): string[] {
   const s = scaleOf(r);
@@ -435,8 +448,7 @@ export function rangeRevealLines(r: RangePracticeRecord): string[] {
     : `${cap(held(sc.in80, "80%"))}; ${held(sc.in50, "50%")}.`);
   if (!r.mkt) lines.push("No market reading from then to compare with.");
   else {
-    const x = (p: number) => marketText(s, marketQuantile(r.mkt!, p), r.mkt!);
-    lines.push(`The market then: median ${x(0.5)}, 80% range ${x(0.1)} to ${x(0.9)}.`);
+    lines.push(`The market then: ${marketReading(r)}.`);
     if (sc.you !== undefined && sc.market !== undefined) {
       const verdict = Math.abs(sc.you - sc.market) < EPS ? "A tie with the market." : sc.you < sc.market ? "You beat the market." : "The market did better.";
       lines.push(`Score against it (lower is better): you ${r3(sc.you)}, market ${r3(sc.market)}. ${verdict}`);

@@ -387,6 +387,11 @@ NO counts too ("not by the last deadline"), so practice isn't tilted toward thin
 a question reads some days of prices, which can take a few seconds; the next one is found while you
 answer.
 
+**Looking back.** Once you've practiced, the dashboard ends with a **Practice** section, kept apart from
+your real stats: your yes/no Brier score against the market's, how often your 80% ranges held the answer,
+your record against the market on numbers and dates, and the latest 20 answers of each kind (the question
+links to its market). **Export forecasts to CSV** writes them all.
+
 ### Inline forecasts
 
 ![Inline forecasts rendered as live chips in a note](docs/inline.png)
@@ -440,6 +445,10 @@ startup a notice summarises the list; click it to open the dashboard. All thresh
     `… numbers history.csv` (each committed set of points, with the market's median then). Points are
     separated by `; `. A date forecast's dates are `YYYY-MM-DD`, and a market median past a date market's last
     deadline is `after YYYY-MM-DD`.
+  - With practice answers, `… practice.csv` (yes/no: your probability and the market's a week before close,
+    the outcome, both Brier scores and who did better) and `… practice ranges.csv` (numbers and dates: your
+    points, the answer, the market's median and 80% range as of the day you forecast from, whether your
+    ranges held it, where it fell, both RPS and who did better).
 
   Probabilities are fractions (0.35). Text that a spreadsheet would run as a formula (starting with
   `=`, `+`, `-` or `@`) gets a leading `'`.
@@ -581,7 +590,8 @@ harder than Brier, and is shown against the market's when both were scored.
   `numeric-modal.ts` (their windows), `store.ts` (create / update / link / resolve / import notes), `csv.ts` +
   `export.ts` (CSV export), `importers.ts` (Fatebook / PredictionBook parsers), `bases.ts` (the ready-made
   Bases file), `practice.ts` + `practice-modal.ts` (practice on resolved Manifold questions), `practice-ranges.ts` +
-  `practice-ranges-modal.ts` (practice on settled number and date events, from past prices), `inline-parse.ts` +
+  `practice-ranges-modal.ts` (practice on settled number and date events, from past prices), `practice-history.ts`
+  (practice answers as dashboard rows and CSV), `inline-parse.ts` +
   `inline.ts` (inline chips: Reading view post-processor and Live Preview CodeMirror widget), `modals.ts`,
   `resolver.ts`, `dashboard.ts`.
 - `src/`: live market layer: `hub.ts` (one feed per market or event, paused when off screen), `detect.ts`

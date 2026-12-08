@@ -93,11 +93,13 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
   async savePractice(change: PracticeChange) {
     Object.assign(this.state, applyPractice(this.state, change));
     await this.persist();
+    if (change.record) this.notifyChanged(); // an open dashboard shows practice
   }
   rangePractice = () => this.state.practiceRanges ?? [];
   async saveRangePractice(change: RangePracticeChange) {
     this.state.practiceRanges = applyRangePractice(this.state.practiceRanges, change);
     await this.persist();
+    if (change.record) this.notifyChanged();
   }
   snoozed = () => this.state.snoozed;
   recordObserved(path: string, p: number | number[] | { ended: string }) {
@@ -266,7 +268,8 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
     });
     this.addCommand({
       id: "export-csv", name: "Export forecasts to CSV",
-      callback: () => void exportCsv(this.app, this.settings.folder, listForecasts(this.app), this.settings.scoringMode, listNumeric(this.app))
+      callback: () => void exportCsv(this.app, this.settings.folder, listForecasts(this.app), this.settings.scoringMode, listNumeric(this.app),
+        { yesNo: this.practice(), ranges: this.rangePractice() })
         .then((paths) => new Notice(`Exported to ${paths.join(", ")}.`))
         .catch((e: Error) => new Notice(`Export failed: ${e.message}`)),
     });

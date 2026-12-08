@@ -17,6 +17,9 @@ import { CHANCE_LOG, CalibrationBin, SPARSE_BIN, ScoringMode, Summary, ownPoints
 import { Forecast, fmtPct, isDue, today, yourForecastText } from "./schema";
 import { listForecasts } from "./store";
 import { stamp } from "./history";
+import { PracticeRecord, practiceStats } from "./practice";
+import { PRACTICE_ROWS, Verdict, rangeRows, yesNoRows } from "./practice-history";
+import { RangePracticeRecord, rangePracticeStats } from "./practice-ranges";
 
 export interface DashboardHost extends ResolverHost, InlineHost {
   hub: MarketHub;
@@ -29,6 +32,9 @@ export interface DashboardHost extends ResolverHost, InlineHost {
   snoozed(): Record<string, string>;
   snooze(path: string, days: number): Promise<void>;
   openDashboard(): Promise<void>;
+  /** Practice answers (shown in their own section, never in your stats). */
+  practice(): PracticeRecord[];
+  rangePractice(): RangePracticeRecord[];
 }
 
 /** Workspace event fired when plugin state (observed prices, snoozes) changes. */
@@ -196,6 +202,7 @@ export class ForecastDashboard extends MarkdownRenderChild {
     this.renderOpen(root, all);
     this.renderResolved(root, s);
     this.renderNumbers(root, ns, numbers);
+    this.renderPractice(root);
   }
 
   private renderHeader(root: HTMLElement, s: Summary, all: Forecast[], numbers: NumericForecast[]) {
@@ -475,7 +482,7 @@ export class ForecastDashboard extends MarkdownRenderChild {
     const table = root.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
     const hr = table.createEl("thead").createEl("tr");
     const tw = s.mode === "time";
-    for (const h of ["Question", "Result", tw ? "You (avg)" : "You", tw ? "Market (avg)" : "Market", "Forecasts", "Your Brier", "Market Brier", ""]) hr.createEl("th", { text: h });
+    for (const h of ["Question", "Result", tw ? "You (avg)" : "You", tw ? "Market (avg)" : "Market", "Forecasts", "Your Brier", "Market Brier", "Better"]) hr.createEl("th", { text: h });
     const tb = table.createEl("tbody");
     const rows = [...s.scored].sort((a, b) => (b.f.resolvedOn ?? "").localeCompare(a.f.resolvedOn ?? ""));
     for (const r of rows) {
@@ -661,5 +668,86 @@ export class ForecastDashboard extends MarkdownRenderChild {
     svgEl("line", { x1: L, x2: L + pw, y1: y(n / bins.length), y2: y(n / bins.length), class: "fj-pit-expect" }, svg);
     svgEl("text", { x: L + pw / 2, y: H - 4, class: "fj-axis-title", "text-anchor": "middle" }, svg).textContent = "Where the answer fell in your forecast (percentile)";
     el.createDiv({ cls: "fj-muted fj-note", text: "The dashed line is what well-sized ranges would give: the same count in every fifth. Tall outer bars mean your ranges are too narrow; a tall middle, too wide." });
+  }
+
+  /** Practice answers, kept apart from everything above: how you did, and the latest of each kind. */
+  private renderPractice(root: HTMLElement) {
+    const yesNo = yesNoRows(this.host.practice()), ranges = rangeRows(this.host.rangePractice());
+    if (!yesNo.length && !ranges.length) return;
+    root.createEl("h4", { text: "Practice" });
+    root.createDiv({ cls: "fj-muted fj-note", text: "Questions that had already resolved, answered as of a week before (Practice commands). Kept apart from your stats above." });
+    const tiles = root.createDiv({ cls: "fj-tiles" });
+    const tile = (label: string, value: string, sub: string) => {
+      const t = tiles.createDiv({ cls: "fj-tile" });
+      t.createDiv({ cls: "fj-tile-label", text: label });
+      t.createDiv({ cls: "fj-tile-value", text: value });
+      t.createDiv({ cls: "fj-tile-sub", text: sub });
+    };
+    const record = (w: number, l: number) => `won ${w}, lost ${l}`;
+    if (yesNo.length) {
+      const st = practiceStats(this.host.practice());
+      const wins = yesNo.filter((r) => r.verdict === "you").length, losses = yesNo.filter((r) => r.verdict === "market").length;
+      tile("Yes/no practice", b3(st.you),
+        `Brier over ${st.n}, lower is better${st.vsMarketN ? ` · the market a week out ${b3(st.market)} on ${st.vsMarketN} (you ${b3(st.youVsMarket)}), ${record(wins, losses)}` : ""}`);
+    }
+    if (ranges.length) {
+      const st = rangePracticeStats(this.host.rangePractice());
+      const c = st.cover80;
+      tile("Practice 80% ranges", c.rate === undefined ? "—" : fmtPct(c.rate),
+        c.rate === undefined ? `${st.n} answered; none decided yet` : `Held the answer ${c.hits} of ${c.n} times; should be about 80%`);
+      tile("Number and date practice vs the market", st.h2hN ? record(st.wins, st.losses) : "—",
+        st.h2hN ? `Ranked probability score over ${st.h2hN}, lower is better: you ${b3(st.you)}, market ${b3(st.market)}` : "No market readings to compare with yet");
+    }
+    const verdictCell = (tr: HTMLElement, v: Verdict | undefined) => tr.createEl("td", { text: v === "you" ? "✓ you" : v ?? "", cls: "fj-muted" });
+    const question = (td: HTMLElement, text: string, url: string | undefined) => {
+      if (url) td.createEl("a", { text, href: url, cls: "external-link" });
+      else td.setText(text);
+    };
+    const more = (shown: number, all: number) => {
+      if (all > shown) root.createDiv({ cls: "fj-muted fj-note", text: `The latest ${shown} of ${all}. Export forecasts to CSV has them all.` });
+    };
+    const day = (at: number) => (Number.isFinite(at) ? stamp(at).slice(0, 10) : "");
+
+    if (yesNo.length) {
+      root.createEl("h5", { text: `Yes/no practice (${yesNo.length})` });
+      const table = root.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
+      const hr = table.createEl("thead").createEl("tr");
+      for (const h of ["Question", "Answered", "You", "Market", "Result", "Your Brier", "Market Brier", "Better"]) hr.createEl("th", { text: h });
+      const tb = table.createEl("tbody");
+      for (const r of yesNo.slice(0, PRACTICE_ROWS)) {
+        const tr = tb.createEl("tr");
+        question(tr.createEl("td"), r.record.question, r.record.url);
+        tr.createEl("td", { text: day(r.record.at), cls: "fj-num" });
+        tr.createEl("td", { text: fmtPct(r.record.p), cls: "fj-num" });
+        tr.createEl("td", { text: r.record.marketP == null ? "—" : fmtPct(r.record.marketP), cls: "fj-num" });
+        tr.createEl("td", { text: r.record.yes ? "YES" : "NO" });
+        tr.createEl("td", { text: b3(r.you), cls: "fj-num" });
+        tr.createEl("td", { text: b3(r.market), cls: "fj-num" });
+        verdictCell(tr, r.verdict);
+      }
+      stackOnPhones(table);
+      more(Math.min(PRACTICE_ROWS, yesNo.length), yesNo.length);
+    }
+
+    if (ranges.length) {
+      root.createEl("h5", { text: `Number and date practice (${ranges.length})` });
+      const table = root.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
+      const hr = table.createEl("thead").createEl("tr");
+      for (const h of ["Question", "Answered", "You", "Answer", "Market then", "80% range", "Better"]) hr.createEl("th", { text: h });
+      const tb = table.createEl("tbody");
+      for (const r of ranges.slice(0, PRACTICE_ROWS)) {
+        const tr = tb.createEl("tr");
+        question(tr.createEl("td"), r.record.title, r.url);
+        tr.createEl("td", { text: day(r.record.at), cls: "fj-num" });
+        tr.createEl("td", { text: r.yours });
+        tr.createEl("td", { text: r.answer });
+        tr.createEl("td", { text: r.market ?? "—" });
+        tr.createEl("td", { text: r.in80 === undefined ? "can't tell" : r.in80 ? "held it" : "missed" });
+        const v = verdictCell(tr, r.verdict);
+        if (r.you !== undefined) v.title = `Ranked probability score, lower is better: you ${b3(r.you)}, market ${b3(r.marketScore)}`;
+      }
+      stackOnPhones(table);
+      more(Math.min(PRACTICE_ROWS, ranges.length), ranges.length);
+    }
   }
 }
