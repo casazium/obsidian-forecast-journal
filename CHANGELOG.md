@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.15.0
+
+### New
+- **Practice trend.** Is practice making you better? Once you have more than 20 answers of a kind, the
+  dashboard's Practice section adds a **Trend** table: your latest 20 (and, past 50, latest 50) answers against
+  all of them, for your yes/no Brier, you against the market on the same questions, and how often your 80%
+  ranges held the answer. The practice windows show it in a line under the running score.
+
+### Changed
+- In the CSV export, values read off the market for number questions (the median in `… numbers history.csv`,
+  the median and 80% range in `… practice ranges.csv`) are rounded to a tenth of the step, as the dashboard
+  shows them: 2.72 rather than 2.71666666667.
+
 ## 0.14.0
 
 ### New
