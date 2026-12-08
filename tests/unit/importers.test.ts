@@ -574,7 +574,7 @@ describe("importForecasts: multiple choice", () => {
     const app2 = new FakeApp(); // the same question: a second import into one vault would skip it
     await importForecasts(app2 as never, "Void", exclusive({ res: "AMBIGUOUS", resAt: "2024-03-20 12:00:0" }));
     const v = app2.fm("Void/Who wins.md");
-    assert.deepEqual([v.status, "result" in v, v.resolved], ["void", false, "2024-03-20"]);
+    assert.deepEqual([v.status, "result" in v, v.resolved], ["void", false, stamp(U("2024-03-20T12:00:00Z")).slice(0, 10)]); // a local date
     assert.equal(forecastForFile(app2 as never, new TFile("Void/Who wins.md"))!.status, "void");
   });
 
