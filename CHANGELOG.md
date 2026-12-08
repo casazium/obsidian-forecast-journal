@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.0
+
+### New
+- **Practice with numbers and dates**: *Practice: forecast a settled number or date*. A settled Kalshi number
+  event (inflation, jobs, unemployment, GDP, gas prices, the Fed rate) or a closed Polymarket number event
+  or date ladder. Give your 10% point, median and 90% point as of a week before the answer could be known,
+  then see the answer, whether your 80% and 50% ranges held it, and how you did against the market's
+  reading that day, rebuilt from its daily prices. It keeps count of how often your 80% ranges held the
+  answer and, after five answers, shows where answers fell within your ranges. Like yes/no practice, it
+  never counts in your real stats.
+
+### Fixed
+- Kalshi markets and events that settled a while ago (Kalshi moves them to its archive after about two
+  months) are found again, so a forecast on one can still be looked up and resolved.
+
 ## 0.9.0
 
 ### New
