@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.6.0
+
+### New
+- **Number forecasts.** For questions whose answer is a number (an inflation rate, a temperature, a price):
+  set *Kind* to *Number* in New forecast, or press *New number forecast* on the dashboard. Give your 10%
+  point, median and 90% point (optionally 25% and 75% too), with a unit, the step answers come in and
+  optional bounds. A table shows your chance for each stretch between your points beside the market's.
+- Link a Kalshi or Polymarket **range event** (ranges like "3.6% to 3.7%" or thresholds like "above 3.5%"):
+  Look up fills in the question, unit, step and date, *Start from the market's numbers* gives you its points
+  to adjust, updates record the market's distribution next to yours, and settled events resolve the
+  forecast to their value or range. Resolve by hand with a number or a range ("66-67", "under 38000").
+- Scored apart from your Brier score, in a new *Number forecasts* section of the dashboard: how often your
+  80% and 50% ranges held the answer, where answers fell within your forecasts, and the ranked probability
+  score against the market. Open and resolved number forecasts are listed there with Update and Resolve.
+- The forecast chart draws a number forecast as your median inside your 50% and 80% ranges, with the
+  market's median and range dashed and the answer once known.
+- Reminders cover number forecasts: due dates, staleness, and the market moving (its chance that the
+  answer lands in your 80% range).
+- CSV export adds `numbers.csv` and `numbers history.csv` when you have number forecasts.
+- **Recreate forecasts base** writes a fresh `Forecasts.base` (keeping yours as a copy), whose columns now
+  show number forecasts' ranges and answers. Existing bases aren't changed by the update.
+
+### Changed
+- Update, Resolve, Change resolve date, Exclude/Include and Insert forecast chart work in number forecast
+  notes; Link doesn't (number forecasts are linked when made).
+
 ## 0.5.0
 
 ### New
