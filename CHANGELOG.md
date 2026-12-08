@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0
+
+### New
+- **"When will X end?" date forecasts can use Polymarket "…continues through …?" events** ("Israel x Iran
+  ceasefire continues through…?"). They're read the other way round: the chance it's still going through
+  a day becomes the chance it has ended by then. *Look up* fills in "When will … end?", and the forecast
+  resolves to the window between the last day it was still going and the first deadline it had ended by.
+  These events were refused before.
+
 ## 0.8.0
 
 ### New
