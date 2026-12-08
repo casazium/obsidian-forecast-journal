@@ -18,6 +18,7 @@ import { PracticeChange, PracticeRecord, applyPractice } from "./journal/practic
 import { PracticeModal } from "./journal/practice-modal";
 import { RangePracticeChange, RangePracticeRecord, applyRangePractice } from "./journal/practice-ranges";
 import { RangePracticeModal } from "./journal/practice-ranges-modal";
+import { PracticeFilter, normalizeKind, normalizeTopic } from "./journal/practice-topics";
 import { AUTO_CHECK_TICK_MS, autoCheckDue, checkAllResolutions } from "./journal/resolver";
 import { ScoringMode } from "./journal/scoring";
 import { today } from "./journal/schema";
@@ -64,6 +65,9 @@ interface State {
   practiceSkipped?: string[];
   /** Practice answers on settled number and date questions (Kalshi and Polymarket); the same. */
   practiceRanges?: RangePracticeRecord[];
+  /** What you chose to practice on: the yes/no topic, and the number and date topic and kind. */
+  practiceTopic?: string;
+  rangeFilter?: PracticeFilter;
 }
 
 const DASHBOARD_BLOCK = "```forecasts\n```\n";
@@ -94,6 +98,16 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
     Object.assign(this.state, applyPractice(this.state, change));
     await this.persist();
     if (change.record) this.notifyChanged(); // an open dashboard shows practice
+  }
+  practiceTopic = () => normalizeTopic(this.state.practiceTopic);
+  async setPracticeTopic(topic: string) {
+    this.state.practiceTopic = normalizeTopic(topic);
+    await this.persist();
+  }
+  rangeFilter = (): PracticeFilter => ({ topic: normalizeTopic(this.state.rangeFilter?.topic), kind: normalizeKind(this.state.rangeFilter?.kind) });
+  async setRangeFilter(f: PracticeFilter) {
+    this.state.rangeFilter = { topic: normalizeTopic(f.topic), kind: normalizeKind(f.kind) };
+    await this.persist();
   }
   rangePractice = () => this.state.practiceRanges ?? [];
   async saveRangePractice(change: RangePracticeChange) {

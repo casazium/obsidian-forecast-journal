@@ -7,7 +7,7 @@ import { parseCsv } from "../../src/journal/csv";
 import { stamp } from "../../src/journal/history";
 import { PracticeRecord } from "../../src/journal/practice";
 import {
-  PRACTICE_COLUMNS, RANGE_PRACTICE_COLUMNS, practiceTable, rangePracticeTable, rangeRows, readablePractice, verdictOf, yesNoRows,
+  PRACTICE_COLUMNS, RANGE_PRACTICE_COLUMNS, practiceTable, rangePracticeTable, rangeRows, readablePractice, topicRows, verdictOf, yesNoRows,
 } from "../../src/journal/practice-history";
 import { RangePracticeRecord, readableRangeRecord, scoreRangePractice } from "../../src/journal/practice-ranges";
 
@@ -80,7 +80,8 @@ describe("yes/no practice rows", () => {
     assert.equal(readablePractice(r), true);
     const [row] = yesNoRows([r]);
     assert.ok(!("market" in row) && !("verdict" in row));
-    assert.equal(practiceTable([r])[1][4], undefined);
+    const [head, row1] = practiceTable([r]);
+    assert.equal(row1[head.indexOf("market")], undefined);
   });
 
   it("leaves out records it can't read", () => {
@@ -145,8 +146,8 @@ describe("practice CSV tables", () => {
     const t = practiceTable([YN({ id: "a", at: T("2026-12-01T10:00:00") }), YN({ id: "b", question: "Will B?", url: undefined, p: 0.25, marketP: undefined, yes: false, at: T("2026-12-04T08:30:00") }), YN({ p: NaN })]);
     assert.deepEqual(t[0], [...PRACTICE_COLUMNS]);
     assert.equal(t.length, 3);
-    assert.deepEqual(t[1], ["Will B?", undefined, "2026-12-04 08:30", 0.25, undefined, "no", 0.0625, undefined, undefined]);
-    assert.deepEqual(t[2], ["Will A happen?", "https://manifold.markets/x/a", "2026-12-01 10:00", 0.7, 0.6, "yes", 0.09, 0.16, "you"]);
+    assert.deepEqual(t[1], ["Will B?", undefined, undefined, "2026-12-04 08:30", 0.25, undefined, "no", 0.0625, undefined, undefined]);
+    assert.deepEqual(t[2], ["Will A happen?", "https://manifold.markets/x/a", undefined, "2026-12-01 10:00", 0.7, 0.6, "yes", 0.09, 0.16, "you"]);
   });
 
   it("is just the header with no practice", () => {
@@ -226,5 +227,78 @@ describe("exporting practice", () => {
     const paths = await exportCsv(app as never, "F", [], "time", [], { yesNo: [YN({ question: "=HYPERLINK(\"x\")" })] });
     const text = app.read(paths.find((p) => p.endsWith(" practice.csv"))!);
     assert.ok(!/^=|,=/m.test(text), text);
+  });
+});
+
+describe("practice by topic", () => {
+  // you 0.7 vs market 0.6 on YES: you 0.09, market 0.16 (you win); you 0.2 vs 0.6 on YES: you 0.64 (market wins).
+  const WIN = (topics?: unknown, id = "w") => YN({ id, p: 0.7, marketP: 0.6, yes: true, ...(topics !== undefined ? { topics: topics as string[] } : {}) });
+  const LOSS = (topics?: unknown, id = "l") => YN({ id, p: 0.2, marketP: 0.6, yes: true, ...(topics !== undefined ? { topics: topics as string[] } : {}) });
+  const rows = (yn: PracticeRecord[], rg: RangePracticeRecord[] = []) => topicRows(yesNoRows(yn), rangeRows(rg));
+
+  it("is empty when no answer has a topic, since it would only repeat the totals", () => {
+    assert.deepEqual(rows([]), []);
+    assert.deepEqual(rows([WIN(), LOSS()], [NUM, DATE]), []);
+    assert.deepEqual(rows([WIN([]), LOSS(["astrology"])], [{ ...NUM, topics: "crypto" as unknown as string[] }]), []);
+  });
+
+  it("counts each topic's answers, Brier, ranges held and record against the market", () => {
+    const [crypto] = rows([WIN(["crypto"], "a"), LOSS(["crypto"], "b")], [{ ...NUM, topics: ["crypto"] }]);
+    assert.equal(crypto.topic, "crypto");
+    assert.equal(crypto.label, "Crypto");
+    assert.equal(crypto.yesNo, 2);
+    near(crypto.brier, (0.09 + 0.64) / 2);
+    assert.equal(crypto.ranges, 1);
+    assert.deepEqual([crypto.held, crypto.decided], [1, 1]);
+    const numVerdict = rangeRows([NUM])[0].verdict;
+    assert.equal(crypto.wins, 1 + (numVerdict === "you" ? 1 : 0));
+    assert.equal(crypto.losses, 1 + (numVerdict === "market" ? 1 : 0));
+  });
+
+  it("lists topics in the topics' order, then Other for answers without one", () => {
+    const r = rows([WIN(["sports"], "a"), WIN(undefined, "b"), LOSS(["politics"], "c")], [{ ...NUM, topics: ["economy"] }]);
+    assert.deepEqual(r.map((x) => x.label), ["Politics", "Economy and finance", "Sports", "Other"]);
+    const other = r.at(-1)!;
+    assert.ok(!("topic" in other));
+    assert.deepEqual([other.yesNo, other.ranges, other.wins, other.losses], [1, 0, 1, 0]);
+  });
+
+  it("counts an answer on two topics in both", () => {
+    const r = rows([WIN(["tech", "economy"])]);
+    assert.deepEqual(r.map((x) => [x.topic, x.yesNo, x.wins]), [["economy", 1, 1], ["tech", 1, 1]]);
+  });
+
+  it("has no Brier for a topic with only number and date answers, and can't tell a range that runs across yours", () => {
+    const [t] = rows([], [{ ...DATE, topics: ["tech"] }, { ...NUM, id: "kalshi:other", topics: ["tech"], result: { lo: 0.2, hi: 0.6 } }]);
+    assert.equal(t.brier, undefined);
+    assert.equal(t.ranges, 2);
+    assert.ok(t.decided < 2);
+  });
+
+  it("leaves out answers it can't read", () => {
+    const [t] = rows([WIN(["crypto"]), YN({ id: "bad", p: NaN, topics: ["crypto"] })], [{ ...NUM, qs: [1], topics: ["crypto"] }]);
+    assert.deepEqual([t.yesNo, t.ranges], [1, 0]);
+  });
+
+  it("gives no wins or losses without a market price", () => {
+    const [t] = rows([YN({ marketP: undefined, topics: ["science"] })]);
+    assert.deepEqual([t.wins, t.losses], [0, 0]);
+  });
+});
+
+describe("practice CSV topics", () => {
+  it("writes an answer's topics as labels, and leaves the cell blank without any", () => {
+    const [head, ...body] = practiceTable([YN({ id: "a", topics: ["crypto", "politics", "astrology"], at: 2 }), YN({ id: "b", at: 1 }), YN({ id: "c", topics: [], at: 0 })]);
+    const col = head.indexOf("topics");
+    assert.equal(col, 2);
+    assert.deepEqual(body.map((r) => r[col]), ["Politics; Crypto", undefined, undefined]);
+    const [rh, rr] = rangePracticeTable([{ ...NUM, topics: ["economy"] }]);
+    assert.equal(rr[rh.indexOf("topics")], "Economy and finance");
+    assert.equal(rangePracticeTable([NUM])[1][rh.indexOf("topics")], undefined);
+  });
+
+  it("keeps the topics column in both tables' headers", () => {
+    assert.ok(PRACTICE_COLUMNS.includes("topics"));
+    assert.ok(RANGE_PRACTICE_COLUMNS.includes("topics"));
   });
 });

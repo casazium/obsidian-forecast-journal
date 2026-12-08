@@ -10,6 +10,7 @@ import { Coverage, coverage, marketRps } from "./numeric-scoring";
 import { Scale, fmtX, isDateScale, marketX, rangeText, resultText } from "./scale";
 import { parseDatePoints, parsePoints, roundTo } from "./numeric-form";
 import { BENCHMARK_DAYS } from "./practice";
+import { ANY_TOPIC, PracticeFilter, answerTopics, kalshiFits, notFoundMessage, polymarketTag, polymarketTagSlugs, topicsOf } from "./practice-topics";
 
 /**
  * Practice with number and date questions: a Kalshi or Polymarket range event, or a Polymarket date
@@ -236,6 +237,8 @@ export const KALSHI_SERIES = [
 export const PM_PAGES = 10;
 /** Events tried (looked up and their prices read) before giving up. */
 export const TRIES = 6;
+/** With a topic or kind chosen, fewer events fit (a topic like crypto has few usable ones), so more are tried. */
+export const NARROW_TRIES = 12;
 
 /** What an event in Polymarket's list could back, judging by its title and its markets' names alone. */
 export function polymarketKind(e: GammaEvent): "number" | "date" | undefined {
@@ -245,7 +248,8 @@ export function polymarketKind(e: GammaEvent): "number" | "date" | undefined {
   return titles.length >= 3 && typeof polymarketIntervals(titles) !== "string" ? "number" : undefined;
 }
 
-type Candidate = { spec: MarketSpec; kind: "number" | "date" };
+/** An event to try, with the practice topics it belongs to. */
+type Candidate = { spec: MarketSpec; kind: "number" | "date"; topics: string[] };
 
 const pick = <T>(xs: T[], rand: () => number): T | undefined => (xs.length ? xs[Math.min(xs.length - 1, Math.floor(rand() * xs.length))] : undefined);
 
@@ -256,36 +260,47 @@ async function kalshiCandidate(b: string, avoid: ReadonlySet<string>, rand: () =
   const ids = (Array.isArray(j?.events) ? j.events : []).map((e) => e?.event_ticker)
     .filter((t): t is string => typeof t === "string" && t.startsWith(`${series}-`) && !avoid.has(`kalshi:${t}`));
   const id = pick(ids, rand);
-  return id ? { spec: { provider: "kalshi", id }, kind: "number" } : undefined;
+  return id ? { spec: { provider: "kalshi", id }, kind: "number", topics: ["economy"] } : undefined;
 }
 
-async function polymarketCandidate(avoid: ReadonlySet<string>, rand: () => number): Promise<Candidate | undefined> {
+/** A page of Polymarket's closed events by volume, on a tag or all. */
+export function polymarketListUrl(page: number, tag?: string): string {
+  return `${GAMMA}/events?closed=true&order=volume&ascending=false&limit=50&offset=${page * 50}${tag ? `&tag_slug=${encodeURIComponent(tag)}` : ""}`;
+}
+
+async function polymarketCandidate(avoid: ReadonlySet<string>, rand: () => number, f: PracticeFilter): Promise<Candidate | undefined> {
   const page = Math.min(PM_PAGES - 1, Math.floor(rand() * PM_PAGES));
-  const list = await getJson(`${GAMMA}/events?closed=true&order=volume&ascending=false&limit=50&offset=${page * 50}`);
-  const fits = (Array.isArray(list) ? (list as GammaEvent[]) : [])
+  const list = await getJson(polymarketListUrl(page, polymarketTag(f.topic, rand)));
+  const fits = (Array.isArray(list) ? (list as (GammaEvent & { tags?: unknown })[]) : [])
     .filter((e) => typeof e?.slug === "string" && e.slug && !avoid.has(`polymarket:${e.slug}`))
     .map((e) => ({ e, kind: polymarketKind(e) }))
-    .filter((x): x is { e: GammaEvent & { slug: string }; kind: "number" | "date" } => !!x.kind);
+    .filter((x): x is { e: GammaEvent & { slug: string; tags?: unknown }; kind: "number" | "date" } => !!x.kind && (f.kind === "any" || x.kind === f.kind));
   const c = pick(fits, rand);
-  return c ? { spec: { provider: "polymarket", id: c.e.slug }, kind: c.kind } : undefined;
+  return c ? { spec: { provider: "polymarket", id: c.e.slug }, kind: c.kind, topics: answerTopics(topicsOf(polymarketTagSlugs(c.e.tags), "polymarket"), f.topic) } : undefined;
 }
 
-/** A practice question and the market's reading at its as-of time. */
-export interface RangePick { q: RangeQuestion; reading: MarketCdf }
+/** A practice question, the market's reading at its as-of time, and the practice topics it belongs to. */
+export interface RangePick { q: RangeQuestion; reading: MarketCdf; topics: string[] }
+
+const ANY_FILTER: PracticeFilter = { topic: ANY_TOPIC, kind: "any" };
 
 /**
  * A settled number or date question you haven't practiced on (`seen`: event ids), with the market's
- * reading a week before the answer was known. Tries Kalshi number events and Polymarket ladders and
- * brackets in turn; events that don't work are added to `tried` so they aren't looked up again.
+ * reading a week before the answer was known, on the topic and of the kind chosen (`filter`). Tries Kalshi
+ * number events (economic data, so only for any topic or the economy) and Polymarket ladders and brackets
+ * in turn; events that don't work are added to `tried` so they aren't looked up again.
  */
 export async function fetchRangeQuestion(
   seen: ReadonlySet<string>, kalshiBase: string, tried: Set<string> = new Set(), rand: () => number = Math.random, now = Date.now(),
+  filter: PracticeFilter = ANY_FILTER,
 ): Promise<RangePick> {
   const b = kalshiBase.replace(/\/$/, "");
   const avoid = new Set([...seen, ...tried]);
-  for (let i = 0; i < TRIES; i++) {
-    const fromKalshi = rand() < 0.5;
-    const c = await patiently(() => (fromKalshi ? kalshiCandidate(b, avoid, rand) : polymarketCandidate(avoid, rand)));
+  const kalshi = kalshiFits(filter);
+  const tries = filter.topic === ANY_TOPIC && filter.kind === "any" ? TRIES : NARROW_TRIES;
+  for (let i = 0; i < tries; i++) {
+    const fromKalshi = kalshi && rand() < 0.5;
+    const c = await patiently(() => (fromKalshi ? kalshiCandidate(b, avoid, rand) : polymarketCandidate(avoid, rand, filter)));
     if (!c) continue;
     const id = specToString(c.spec);
     avoid.add(id);
@@ -301,9 +316,9 @@ export async function fetchRangeQuestion(
     if (typeof q === "string" || q.knownAt > now) continue;
     const hist = await priceHistory(src, readingMarkets(q), q.asOf, q.asOf, b);
     const reading = readingAt(q, hist);
-    if (reading) return { q, reading };
+    if (reading) return { q, reading, topics: c.topics };
   }
-  throw new Error("Couldn't find a new practice question. Try again later.");
+  throw new Error(notFoundMessage(filter));
 }
 
 // ---------- Answers and scores ----------
@@ -326,6 +341,8 @@ export interface RangePracticeRecord {
   mkt?: MarketCdf;
   /** When you answered (ms). */
   at: number;
+  /** The practice topics it belongs to (see practice-topics.ts); absent on answers from before topics. */
+  topics?: string[];
 }
 
 /** How a record's values read. */
@@ -469,12 +486,12 @@ export function practicePoints(q: RangeQuestion, inputs: string[]): number[] | s
 }
 
 /** The record for an answer. */
-export function rangeRecord(q: RangeQuestion, qs: number[], reading: MarketCdf | undefined, at: number): RangePracticeRecord {
+export function rangeRecord(q: RangeQuestion, qs: number[], reading: MarketCdf | undefined, at: number, topics: string[] = []): RangePracticeRecord {
   return {
     id: q.id, title: q.src.title, ...(q.src.url ? { url: q.src.url } : {}), kind: q.kind,
     unit: q.kind === "date" ? "" : q.src.unit, step: q.kind === "date" ? 1 : q.src.step,
     ...(q.kind === "number" && q.src.min !== undefined ? { min: q.src.min } : {}),
-    asOf: q.asOf, qs, result: q.result, ...(reading ? { mkt: reading } : {}), at,
+    asOf: q.asOf, qs, result: q.result, ...(reading ? { mkt: reading } : {}), at, ...(topics.length ? { topics } : {}),
   };
 }
 

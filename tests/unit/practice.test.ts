@@ -4,7 +4,7 @@ import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   BENCHMARK_DAYS, MAX_SKIPPED, MIN_BETTORS, PAGES, PracticeQuestion, PracticeRecord, applyPractice, askedLine, benchmarkTime,
-  fetchDescription, fetchQuestion, marketBefore, practiceStats, revealLines, searchUrl, statsLine, toQuestion,
+  fetchDescription, fetchDetail, fetchQuestion, marketBefore, practiceStats, revealLines, searchUrl, statsLine, toQuestion,
 } from "../../src/journal/practice";
 import { brier, calibrationBins, summarize } from "../../src/journal/scoring";
 import { forecast } from "../helpers";
@@ -289,5 +289,57 @@ describe("practice: saving", () => {
     assert.equal(out.length, MAX_SKIPPED);
     assert.equal(out[0], "s1");
     assert.equal(out[out.length - 1], "new");
+  });
+});
+
+describe("practice: topics", () => {
+  it("searches a topic's main Manifold slug, and none for any topic", () => {
+    assert.ok(searchUrl(0, "tech").endsWith("&offset=0&topicSlug=technology-default"));
+    assert.equal(searchUrl(200, "any"), searchUrl(200));
+    assert.ok(!searchUrl(200).includes("topicSlug"));
+    assert.ok(!searchUrl(0, "astrology").includes("topicSlug"));
+  });
+
+  it("asks only for questions on the topic chosen, first page last", async () => {
+    routes({ "/search-markets": ok([]) });
+    await assert.rejects(fetchQuestion(new Set(), () => 0.5, "sports"), /Couldn't find a new practice question on Sports\. Try again later, or choose another topic\./);
+    assert.ok(__requests.length >= 2);
+    assert.ok(__requests.every((u) => u.includes("&topicSlug=sports-default")));
+    assert.ok(__requests.at(-1)!.includes("offset=0&"));
+  });
+
+  it("finds a question on a topic like any other", async () => {
+    routes({ "/search-markets": ok([mf()]) });
+    assert.deepEqual(await fetchQuestion(new Set(), () => 0, "crypto"), Q);
+    assert.match(__requests[0], /topicSlug=crypto-speculation$/);
+  });
+
+  it("says nothing about topics when none was chosen", async () => {
+    routes({ "/search-markets": ok([]) });
+    await assert.rejects(fetchQuestion(new Set(), () => 0), (e: Error) => e.message === "Couldn't find a new practice question. Try again later.");
+  });
+
+  it("reads a question's description and topics from its detail", async () => {
+    routes({ "/market/abc": ok({ textDescription: " Resolves YES if… ", groupSlugs: ["ai", "openai", "technology-default", "us-politics"] }) });
+    assert.deepEqual(await fetchDetail("abc"), { description: "Resolves YES if…", topics: ["politics", "tech"] });
+  });
+
+  it("has no topics when the detail has none it knows, or no list", async () => {
+    for (const groupSlugs of [undefined, null, "ai", [], ["fun", "personal"], [5]]) {
+      routes({ "/market/abc": ok({ textDescription: "x", groupSlugs }) });
+      assert.deepEqual((await fetchDetail("abc")).topics, [], JSON.stringify(groupSlugs));
+    }
+    routes({ "/market/abc": ok(null) });
+    assert.deepEqual(await fetchDetail("abc"), { description: "", topics: [] });
+  });
+
+  it("passes the detail's errors on", async () => {
+    routes({ "/market/abc": { status: 429, json: null } });
+    await assert.rejects(fetchDetail("abc"), /rate limiting/);
+  });
+
+  it("keeps an answer's topics through applyPractice", () => {
+    const r = rec({ topics: ["crypto"] });
+    assert.deepEqual(applyPractice({}, { record: r }).practice, [r]);
   });
 });

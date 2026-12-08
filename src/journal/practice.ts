@@ -1,5 +1,6 @@
 import { requestUrl } from "obsidian";
 import { MANIFOLD, toNum } from "../api";
+import { ANY_TOPIC, manifoldTopic, notFoundMessage, topicsOf } from "./practice-topics";
 import { CalibrationBin, brier, calibrationBins } from "./scoring";
 
 /**
@@ -21,6 +22,8 @@ export interface ManifoldResolved {
   resolutionTime?: number;
   uniqueBettorCount?: number;
   textDescription?: string;
+  /** Its Manifold topics (only on `market/{id}`). */
+  groupSlugs?: unknown;
 }
 
 export interface PracticeQuestion {
@@ -45,6 +48,8 @@ export interface PracticeRecord {
   yes: boolean;
   /** When you answered (ms epoch). */
   at: number;
+  /** The practice topics it belongs to (see practice-topics.ts); absent on answers from before topics. */
+  topics?: string[];
 }
 
 /** Questions with fewer traders than this make a poor benchmark. Questions open a week or less are left out too. */
@@ -88,23 +93,25 @@ export function toQuestion(m: ManifoldResolved): PracticeQuestion | undefined {
   };
 }
 
-export function searchUrl(offset: number): string {
-  return `${MANIFOLD}/search-markets?term=&filter=resolved&contractType=BINARY&sort=most-popular&limit=${PAGE}&offset=${offset}`;
+/** A page of the most popular resolved yes/no questions, on a practice topic or any. */
+export function searchUrl(offset: number, topic: string = ANY_TOPIC): string {
+  const slug = manifoldTopic(topic);
+  return `${MANIFOLD}/search-markets?term=&filter=resolved&contractType=BINARY&sort=most-popular&limit=${PAGE}&offset=${offset}${slug ? `&topicSlug=${encodeURIComponent(slug)}` : ""}`;
 }
 
 /**
- * A random popular resolved yes/no question you haven't practiced on. Tries a few random pages of
- * the most popular resolved questions, then the first page.
+ * A random popular resolved yes/no question you haven't practiced on, on a practice topic or any. Tries a
+ * few random pages of the most popular resolved questions, then the first page.
  */
-export async function fetchQuestion(seen: ReadonlySet<string>, rand: () => number = Math.random): Promise<PracticeQuestion> {
+export async function fetchQuestion(seen: ReadonlySet<string>, rand: () => number = Math.random, topic: string = ANY_TOPIC): Promise<PracticeQuestion> {
   const pages = [...Array.from({ length: TRIES }, () => Math.min(PAGES - 1, Math.floor(rand() * PAGES))), 0];
   for (const page of pages) {
-    const list = await getJson<ManifoldResolved[] | null>(searchUrl(page * PAGE));
+    const list = await getJson<ManifoldResolved[] | null>(searchUrl(page * PAGE, topic));
     if (!Array.isArray(list)) continue;
     const fresh = list.map(toQuestion).filter((q): q is PracticeQuestion => !!q && !seen.has(q.id));
     if (fresh.length) return fresh[Math.min(fresh.length - 1, Math.floor(rand() * fresh.length))];
   }
-  throw new Error("Couldn't find a new practice question. Try again later.");
+  throw new Error(notFoundMessage({ topic }));
 }
 
 /** When the benchmark price is taken: BENCHMARK_DAYS before close, or undefined if the question is younger than that. */
@@ -122,10 +129,17 @@ export async function marketBefore(q: PracticeQuestion): Promise<number | undefi
   return p !== undefined && p > 0 && p < 1 ? p : undefined;
 }
 
-/** The question's description (resolution criteria), which can give the answer away. */
-export async function fetchDescription(id: string): Promise<string> {
+/** What `market/{id}` adds: the description (resolution criteria, which can give the answer away) and its practice topics. */
+export interface QuestionDetail { description: string; topics: string[] }
+
+export async function fetchDetail(id: string): Promise<QuestionDetail> {
   const m = await getJson<ManifoldResolved | null>(`${MANIFOLD}/market/${encodeURIComponent(id)}`);
-  return typeof m?.textDescription === "string" ? m.textDescription.trim() : "";
+  return { description: typeof m?.textDescription === "string" ? m.textDescription.trim() : "", topics: topicsOf(m?.groupSlugs, "manifold") };
+}
+
+/** The question's description. */
+export async function fetchDescription(id: string): Promise<string> {
+  return (await fetchDetail(id)).description;
 }
 
 export interface PracticeStats {

@@ -12,7 +12,7 @@ import { eventProblem, eventResolution } from "../src/journal/events";
 import { eventLinkProblem, mappingChoices, mappingProblem, marketProblem, suggestMapping } from "../src/journal/link";
 import { detectKind } from "../src/detect";
 import { gammaEventQuote, kalshiEventQuote, shownAnswers } from "../src/event-quote";
-import { fetchDescription, fetchQuestion, marketBefore } from "../src/journal/practice";
+import { fetchDescription, fetchDetail, fetchQuestion, marketBefore } from "../src/journal/practice";
 import { linkCheck, readCdf, readForLink } from "../src/journal/link-numeric";
 import { numericFromFrontmatter } from "../src/journal/numeric-note";
 import { fetchRangeQuestion, rangeAskedLine, readingMarkets } from "../src/journal/practice-ranges";
@@ -220,6 +220,21 @@ describe("live market APIs", { timeout: 120_000 }, () => {
     eq("description is text", typeof (await fetchDescription(q.id)), "string");
     const again = await fetchQuestion(new Set([q.id]));
     eq("a seen question doesn't come back", again.id !== q.id, true);
+  });
+  it("practice topics: questions found on a topic belong to it", async () => {
+    console.log("— live: practice topics");
+    for (const topic of ["tech", "politics"]) {
+      const q = await fetchQuestion(new Set(), Math.random, topic);
+      const d = await fetchDetail(q.id);
+      console.log(`   ${topic}: ${q.question} -> ${d.topics.join(", ")}`);
+      assert.ok(d.topics.includes(topic), `${q.id} is on ${topic}`);
+    }
+    for (const filter of [{ topic: "tech", kind: "any" }, { topic: "any", kind: "date" }, { topic: "economy", kind: "number" }] as const) {
+      const pick = await fetchRangeQuestion(new Set(), KB, new Set(), Math.random, Date.now(), filter);
+      console.log(`   ${filter.topic}/${filter.kind}: ${pick.q.id} (${pick.q.kind}) ${pick.q.src.title} -> ${pick.topics.join(", ")}`);
+      if (filter.kind !== "any") eq(`${pick.q.id} is a ${filter.kind}`, pick.q.kind, filter.kind);
+      if (filter.topic !== "any") assert.ok(pick.topics.includes(filter.topic), `${pick.q.id} is on ${filter.topic}`);
+    }
   });
   it("event cards: detection, answers, order, and the live stream", async () => {
     console.log("— live: event cards");

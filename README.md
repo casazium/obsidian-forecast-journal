@@ -387,10 +387,21 @@ NO counts too ("not by the last deadline"), so practice isn't tilted toward thin
 a question reads some days of prices, which can take a few seconds; the next one is found while you
 answer.
 
+**Choosing a topic.** Both practice windows have a **Topic** choice at the top: any topic (the default),
+Politics, World affairs, Economy and finance, Technology and AI, Crypto, Science, Sports or Culture. The
+number and date window also has a **Kind** choice: numbers and dates, numbers only, or dates only. Your
+choices are remembered. On a topic, yes/no questions come from Manifold's topic of that name. Number and date
+questions come from Polymarket's tag of that name, plus, for Economy and finance, Kalshi's economic data. Some
+topics have few usable number and date questions (Crypto and Sports especially), so finding one can take longer
+or fail; *Try again* goes on from where it left off. Each answer records the topics its question belongs to,
+whatever you chose, so answers on any topic count by topic too.
+
 **Looking back.** Once you've practiced, the dashboard ends with a **Practice** section, kept apart from
 your real stats: your yes/no Brier score against the market's, how often your 80% ranges held the answer,
-your record against the market on numbers and dates, and the latest 20 answers of each kind (the question
-links to its market). **Export forecasts to CSV** writes them all.
+your record against the market on numbers and dates, a **By topic** table (answers, your yes/no Brier,
+80% ranges held and your record against the market on each topic), and the latest 20 answers of each kind (the
+question links to its market). The By topic table appears once some answer has a topic. An answer on two
+topics counts in both, and answers from before topics were kept show as *Other*. **Export forecasts to CSV** writes them all.
 
 ### Inline forecasts
 
@@ -445,8 +456,8 @@ startup a notice summarises the list; click it to open the dashboard. All thresh
     `… numbers history.csv` (each committed set of points, with the market's median then). Points are
     separated by `; `. A date forecast's dates are `YYYY-MM-DD`, and a market median past a date market's last
     deadline is `after YYYY-MM-DD`.
-  - With practice answers, `… practice.csv` (yes/no: your probability and the market's a week before close,
-    the outcome, both Brier scores and who did better) and `… practice ranges.csv` (numbers and dates: your
+  - With practice answers, `… practice.csv` (yes/no: the question's topics, your probability and the market's a week before close,
+    the outcome, both Brier scores and who did better) and `… practice ranges.csv` (numbers and dates: the topics, your
     points, the answer, the market's median and 80% range as of the day you forecast from, whether your
     ranges held it, where it fell, both RPS and who did better).
 
@@ -555,13 +566,14 @@ harder than Brier, and is shown against the market's when both were scored.
   `wss://ws-subscriptions-clob.polymarket.com/ws/market` for live embeds.
 - **Manifold**: `GET api.manifold.markets/v0/slug/{slug}` (public REST) for lookup, resolution and live
   embeds, which poll on the same interval as Kalshi. Practice mode, only when you use it:
-  `search-markets` (popular resolved questions), `bets?contractId=…&beforeTime=…&limit=1` (the price a
-  week before close) and `market/{id}` (the description, if you open it).
+  `search-markets` (popular resolved questions, with `topicSlug` when you choose a topic),
+  `bets?contractId=…&beforeTime=…&limit=1` (the price a week before close) and `market/{id}` (the
+  description and the question's topics).
 - **Practice with numbers and dates**, only when you use it: settled Kalshi events
   (`{base}/events?status=settled&series_ticker=…`) and their daily prices
   (`{base}/series/{series}/events/{ticker}/candlesticks`, or each market's
   `{base}/historical/markets/{ticker}/candlesticks`); closed Polymarket events
-  (`gamma-api.polymarket.com/events?closed=true…`) and each market's daily prices
+  (`gamma-api.polymarket.com/events?closed=true…`, with `tag_slug` when you choose a topic) and each market's daily prices
   (`clob.polymarket.com/prices-history`).
 - Live prices are fetched only for blocks and chips on screen while the window is visible. A block is
   first looked up (is it a market or an event?) when it's first on screen, once per session. Resolution checks
@@ -591,7 +603,8 @@ harder than Brier, and is shown against the market's when both were scored.
   `export.ts` (CSV export), `importers.ts` (Fatebook / PredictionBook parsers), `bases.ts` (the ready-made
   Bases file), `practice.ts` + `practice-modal.ts` (practice on resolved Manifold questions), `practice-ranges.ts` +
   `practice-ranges-modal.ts` (practice on settled number and date events, from past prices), `practice-history.ts`
-  (practice answers as dashboard rows and CSV), `inline-parse.ts` +
+  (practice answers as dashboard rows and CSV, and by topic), `practice-topics.ts` (practice topics and how they map
+  to each site's), `inline-parse.ts` +
   `inline.ts` (inline chips: Reading view post-processor and Live Preview CodeMirror widget), `modals.ts`,
   `resolver.ts`, `dashboard.ts`.
 - `src/`: live market layer: `hub.ts` (one feed per market or event, paused when off screen), `detect.ts`

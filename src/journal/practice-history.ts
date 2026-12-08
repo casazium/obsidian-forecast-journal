@@ -6,6 +6,7 @@ import { isoOf } from "./dates";
 import { cellX, rangeText, resultText } from "./scale";
 import { brier } from "./scoring";
 import { clean } from "./numeric";
+import { PRACTICE_TOPICS, cleanTopics, topicLabel } from "./practice-topics";
 
 /**
  * Your practice answers as lists to look back on (the dashboard's Practice section) and as CSV tables.
@@ -96,6 +97,67 @@ export function rangeRows(records: RangePracticeRecord[]): RangeRow[] {
   });
 }
 
+// ---------------------------------------------------------------- By topic
+
+export interface TopicRow {
+  /** The topic's id; undefined for answers without one ("Other"). */
+  topic?: string;
+  label: string;
+  yesNo: number;
+  /** Your mean Brier score on its yes/no answers. */
+  brier?: number;
+  ranges: number;
+  /** Its 80% ranges that held the answer, of those it could tell. */
+  held: number;
+  decided: number;
+  /** Answers of either kind where you or the market did better. */
+  wins: number;
+  losses: number;
+}
+
+/**
+ * Your practice by topic, in the topics' order, then "Other" for answers without a topic (from before
+ * topics, or on none of them). An answer on two topics counts in both. Empty unless some answer has a topic,
+ * since otherwise it would be one "Other" row repeating the totals.
+ */
+export function topicRows(yesNo: YesNoRow[], ranges: RangeRow[]): TopicRow[] {
+  const rows = new Map<string | undefined, TopicRow>();
+  const row = (t: string | undefined) => {
+    let r = rows.get(t);
+    if (!r) rows.set(t, (r = { ...(t ? { topic: t } : {}), label: topicLabel(t), yesNo: 0, ranges: 0, held: 0, decided: 0, wins: 0, losses: 0 }));
+    return r;
+  };
+  const keys = (x: unknown) => { const ts = cleanTopics(x); return ts.length ? ts : [undefined]; };
+  let tagged = false;
+  const briers = new Map<string | undefined, number[]>();
+  const tally = (r: TopicRow, v: Verdict | undefined) => { if (v === "you") r.wins++; else if (v === "market") r.losses++; };
+  for (const y of yesNo) {
+    for (const t of keys(y.record.topics)) {
+      tagged ||= t !== undefined;
+      const r = row(t);
+      r.yesNo++;
+      briers.set(t, [...(briers.get(t) ?? []), y.you]);
+      tally(r, y.verdict);
+    }
+  }
+  for (const g of ranges) {
+    for (const t of keys(g.record.topics)) {
+      tagged ||= t !== undefined;
+      const r = row(t);
+      r.ranges++;
+      if (g.in80 !== undefined) { r.decided++; if (g.in80) r.held++; }
+      tally(r, g.verdict);
+    }
+  }
+  if (!tagged) return [];
+  for (const [t, bs] of briers) row(t).brier = bs.reduce((a, b) => a + b, 0) / bs.length;
+  const order = [...PRACTICE_TOPICS.map((t) => t.id), undefined];
+  return order.filter((t) => rows.has(t)).map((t) => rows.get(t)!);
+}
+
+/** A record's topics as the CSV gives them: labels, "; " between. */
+const topicsCell = (x: unknown) => cleanTopics(x).map(topicLabel).join("; ") || undefined;
+
 // ---------------------------------------------------------------- CSV
 
 /** Probabilities as fractions and scores, to 4 places, as in the forecast export. */
@@ -103,7 +165,7 @@ const p4 = (x: number | undefined) => (x === undefined ? undefined : Math.round(
 const time = (at: number) => (Number.isFinite(at) ? stamp(at) : undefined);
 const yn = (b: boolean | undefined) => (b === undefined ? undefined : b ? 1 : 0);
 
-export const PRACTICE_COLUMNS = ["question", "url", "answered", "you", "market", "outcome", "your_brier", "market_brier", "better"] as const;
+export const PRACTICE_COLUMNS = ["question", "url", "topics", "answered", "you", "market", "outcome", "your_brier", "market_brier", "better"] as const;
 
 /**
  * One row per yes/no practice answer, newest first: your probability and the market's a week before
@@ -111,13 +173,13 @@ export const PRACTICE_COLUMNS = ["question", "url", "answered", "you", "market",
  */
 export function practiceTable(records: PracticeRecord[]): (string | number | undefined)[][] {
   const rows = yesNoRows(records).map(({ record: r, you, market, verdict }) => [
-    r.question, r.url, time(r.at), p4(r.p), p4(marketOf(r)), r.yes ? "yes" : "no", p4(you), p4(market), verdict,
+    r.question, r.url, topicsCell(r.topics), time(r.at), p4(r.p), p4(marketOf(r)), r.yes ? "yes" : "no", p4(you), p4(market), verdict,
   ]);
   return [[...PRACTICE_COLUMNS], ...rows];
 }
 
 export const RANGE_PRACTICE_COLUMNS = [
-  "question", "url", "kind", "unit", "step", "as_of", "answered", "quantiles", "result_value", "result_low", "result_high",
+  "question", "url", "topics", "kind", "unit", "step", "as_of", "answered", "quantiles", "result_value", "result_low", "result_high",
   "market_median", "market_low", "market_high", "in_80", "in_50", "pit", "your_rps", "market_rps", "better",
 ] as const;
 
@@ -135,7 +197,7 @@ export function rangePracticeTable(records: RangePracticeRecord[]): (string | nu
     const mq = (p: number) => (r.mkt ? cellX(s, marketQuantile(r.mkt, p), r.mkt) : undefined);
     const one = (x: number | undefined) => (x === undefined ? undefined : cellX(s, x));
     return [
-      r.title, url, r.kind, r.kind === "date" ? undefined : r.unit || undefined, r.kind === "date" ? undefined : clean(r.step),
+      r.title, url, topicsCell(r.topics), r.kind, r.kind === "date" ? undefined : r.unit || undefined, r.kind === "date" ? undefined : clean(r.step),
       Number.isFinite(r.asOf) ? isoOf(asOfDay(r)) : undefined, time(r.at),
       r.qs.map((x) => cellX(s, x)).join("; "),
       one("value" in res ? res.value : undefined), one("value" in res ? undefined : res.lo), one("value" in res ? undefined : res.hi),

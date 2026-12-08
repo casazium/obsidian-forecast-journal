@@ -3,7 +3,7 @@ import { __requests, __setRequestHandler } from "obsidian";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import {
-  KALSHI_GAP_MS, KALSHI_RETRY_MS, KALSHI_SERIES, MAX_PRICE_AGE_DAYS, PricePoint, RangePracticeRecord, RangeQuestion, TRIES, applyRangePractice, asOfDay,
+  KALSHI_GAP_MS, KALSHI_RETRY_MS, KALSHI_SERIES, MAX_PRICE_AGE_DAYS, NARROW_TRIES, PricePoint, RangePracticeRecord, RangeQuestion, TRIES, applyRangePractice, asOfDay,
   clobPoints, eventUrl, fetchRangeQuestion, kalshiCandlePoints, kalshiEventCandlePoints, minDateIso, polymarketKind, practiceDist, practicePoints,
   priceAt, priceHistory, rangeAskedLine, rangePracticeStats, rangeQuestion, rangeRecord, rangeRevealLines, rangeStatsLine, readingAt, readingMarkets,
   scaleOf, scoreRangePractice,
@@ -394,6 +394,96 @@ describe("range practice: fetchRangeQuestion", () => {
     assert.equal(q.id, `kalshi:${KEV}`);
     kalshiRoutes({ [`/events/${KEV}?`]: { status: 429 } });
     await assert.rejects(runWithTimers(fetchRangeQuestion(new Set(), KB, new Set(), seq(0.1, KX, 0), NOW)), /Rate limited/);
+  });
+});
+
+describe("range practice: choosing a topic and kind", () => {
+  beforeEach(() => mock.timers.enable({ apis: ["setTimeout"] }));
+  const seq = (...xs: number[]) => () => (xs.length ? xs.shift()! : 0);
+  const KX = KALSHI_SERIES.indexOf("KXCPI") / KALSHI_SERIES.length + 0.001;
+  const LADDER = { slug: "x-by", title: "X by...?", negRisk: false, markets: [] };
+  const BRACKETS = { slug: "cpi", title: "CPI in October?", negRisk: true, markets: ["<3.0%", "3.0-3.2%", "3.3-3.5%", ">3.5%"].map((g) => ({ groupItemTitle: g })) };
+  const ladderRoutes = (list: unknown[]) => routes({
+    "/events?closed=true": ok(list),
+    "/events/slug/x-by": pmEvent(),
+    "market=t-mar&": hist([["2026-03-24T00:00:00Z", 0.1]]), "market=t-apr&": hist([["2026-03-24T00:00:00Z", 0.4]]), "market=t-jun&": hist([["2026-03-24T00:00:00Z", 0.7]]),
+  });
+  const kalshiRoutes = () => routes({
+    "/events?status=settled&series_ticker=KXCPI&": ok({ events: [{ event_ticker: KEV }] }),
+    "/candlesticks": kalshiCandles(),
+    [`/events/${KEV}?`]: kalshiEvent(),
+  } as never);
+
+  it("searches Polymarket on the topic's tag and never asks Kalshi for another topic", async () => {
+    ladderRoutes([{ ...LADDER, tags: [{ slug: "crypto" }, { slug: "politics" }] }]);
+    const pick = await runWithTimers(fetchRangeQuestion(new Set(), KB, new Set(), seq(0.1, 0, 0), NOW, { topic: "crypto", kind: "any" }));
+    assert.equal(pick.q.id, "polymarket:x-by");
+    assert.deepEqual(pick.topics, ["politics", "crypto"]);
+    assert.equal(__requests[0], `${GAMMA}/events?closed=true&order=volume&ascending=false&limit=50&offset=50&tag_slug=crypto`);
+    assert.ok(!__requests.some((u) => u.startsWith(KB)));
+  });
+
+  it("records the topic chosen when the event's tags have none of ours, and none on any topic", async () => {
+    ladderRoutes([{ ...LADDER, tags: [{ slug: "memecoins" }] }]);
+    assert.deepEqual((await runWithTimers(fetchRangeQuestion(new Set(), KB, new Set(), seq(0, 0, 0), NOW, { topic: "crypto", kind: "any" }))).topics, ["crypto"]);
+    ladderRoutes([{ ...LADDER, tags: "crypto" }]);
+    assert.deepEqual((await runWithTimers(fetchRangeQuestion(new Set(), KB, new Set(), seq(0.9, 0, 0), NOW, { topic: "any", kind: "any" }))).topics, []);
+    ladderRoutes([LADDER]);
+    assert.deepEqual((await runWithTimers(fetchRangeQuestion(new Set(), KB, new Set(), seq(0.9, 0, 0), NOW))).topics, []);
+  });
+
+  it("counts a Kalshi event as the economy, on any topic or the economy", async () => {
+    for (const topic of ["any", "economy"]) {
+      kalshiRoutes();
+      const pick = await runWithTimers(fetchRangeQuestion(new Set(), KB, new Set(), seq(0.1, KX, 0), NOW, { topic, kind: "number" }));
+      assert.equal(pick.q.id, `kalshi:${KEV}`, topic);
+      assert.deepEqual(pick.topics, ["economy"]);
+    }
+  });
+
+  it("asks only for dates when dates are chosen: no Kalshi, no brackets", async () => {
+    ladderRoutes([BRACKETS, LADDER]);
+    // 0.1 would pick Kalshi on any kind; dates never do, so it goes to the list, and only the ladder fits.
+    const pick = await runWithTimers(fetchRangeQuestion(new Set(), KB, new Set(), seq(0.1, 0, 0), NOW, { topic: "any", kind: "date" }));
+    assert.equal(pick.q.kind, "date");
+    assert.ok(!__requests.some((u) => u.startsWith(KB)));
+  });
+
+  it("asks only for numbers when numbers are chosen, and says so when there are none", async () => {
+    ladderRoutes([LADDER]);
+    await assert.rejects(
+      runWithTimers(fetchRangeQuestion(new Set(), KB, new Set(), () => 0.9, NOW, { topic: "any", kind: "number" })),
+      (e: Error) => e.message === "Couldn't find a new number practice question. Try again later, or choose another kind.",
+    );
+    assert.ok(!__requests.some((u) => u.includes("/events/slug/x-by"))); // the ladder isn't looked up
+  });
+
+  it("names the topic when nothing on it can be found", async () => {
+    ladderRoutes([]);
+    await assert.rejects(
+      runWithTimers(fetchRangeQuestion(new Set(), KB, new Set(), seq(), NOW, { topic: "sports", kind: "date" })),
+      (e: Error) => e.message === "Couldn't find a new date practice question on Sports. Try again later, or choose another topic or kind.",
+    );
+    assert.ok(__requests.length > 0 && __requests.every((u) => u.includes("&tag_slug=sports")));
+  });
+
+  it("tries more events with a topic or kind chosen, since fewer fit", async () => {
+    const lists = (filter?: { topic: string; kind: "any" | "number" | "date" }) => {
+      ladderRoutes([]);
+      return runWithTimers(fetchRangeQuestion(new Set(), KB, new Set(), () => 0.9, NOW, filter)).catch(() => __requests.filter((u) => u.includes("/events?closed=true")).length);
+    };
+    assert.equal(await lists(), TRIES);
+    assert.equal(await lists({ topic: "any", kind: "any" }), TRIES);
+    assert.equal(await lists({ topic: "crypto", kind: "any" }), NARROW_TRIES);
+    assert.equal(await lists({ topic: "any", kind: "date" }), NARROW_TRIES);
+    assert.ok(NARROW_TRIES > TRIES);
+  });
+
+  it("keeps an answer's topics on its record, and none when there are none", async () => {
+    const q = question(await pmSrc(), "date");
+    assert.deepEqual(rangeRecord(q, [D("2026-04-01"), D("2026-05-01"), D("2026-06-01")], undefined, 9, ["tech"]).topics, ["tech"]);
+    assert.ok(!("topics" in rangeRecord(q, [D("2026-04-01"), D("2026-05-01"), D("2026-06-01")], undefined, 9, [])));
+    assert.ok(!("topics" in rangeRecord(q, [D("2026-04-01"), D("2026-05-01"), D("2026-06-01")], undefined, 9)));
   });
 });
 

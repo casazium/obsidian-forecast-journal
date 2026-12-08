@@ -2,6 +2,8 @@ import { App, Modal, Setting } from "obsidian";
 import { PROVIDER_NAME } from "../types";
 import { DATES_DESC, POINTS_DESC, PointsEditor } from "./numeric-modal";
 import { PracticeChange } from "./practice";
+import { topicSetting } from "./practice-modal";
+import { PracticeFilter, RANGE_KINDS, RangeKindFilter, normalizeKind, normalizeTopic } from "./practice-topics";
 import {
   RangePick, RangePracticeChange, RangePracticeRecord, RangePracticeStats, eventUrl, fetchRangeQuestion, minDateIso, practicePoints, rangeAskedLine,
   rangePracticeStats, rangeRecord, rangeRevealLines, rangeStatsLine, scoreRangePractice,
@@ -15,6 +17,9 @@ export interface RangePracticeHost {
   practiceSkipped(): string[];
   saveRangePractice(change: RangePracticeChange): Promise<void>;
   savePractice(change: PracticeChange): Promise<void>;
+  /** The topic and kind chosen to practice on. */
+  rangeFilter(): PracticeFilter;
+  setRangeFilter(filter: PracticeFilter): Promise<void>;
 }
 
 /** Bins of where answers fell in your ranges, as the reveal's table labels them. */
@@ -47,12 +52,29 @@ export class RangePracticeModal extends Modal {
 
   private stats(): RangePracticeStats { return rangePracticeStats(this.host.rangePractice()); }
 
+  private filter(): PracticeFilter {
+    const f = this.host.rangeFilter();
+    return { topic: normalizeTopic(f?.topic), kind: normalizeKind(f?.kind) };
+  }
+
+  /** A new choice: drop the question shown (and the one found ahead) and find one that fits. */
+  private choose(change: Partial<PracticeFilter>) {
+    this.upcoming = null;
+    void this.host.setRangeFilter({ ...this.filter(), ...change }).then(() => this.next(), () => this.next());
+  }
+
   private header(el: HTMLElement) {
+    const f = this.filter();
+    topicSetting(el, f.topic, (topic) => this.choose({ topic }));
+    new Setting(el).setName("Kind").setClass("fj-practice-topic").addDropdown((d) => {
+      for (const k of RANGE_KINDS) d.addOption(k.id, k.label);
+      d.setValue(f.kind).onChange((v) => this.choose({ kind: v as RangeKindFilter }));
+    });
     el.createDiv({ cls: "fj-muted fj-practice-stats", text: rangeStatsLine(this.stats()) });
   }
 
-  private fetch(): Promise<RangePick> {
-    return fetchRangeQuestion(this.seen(), this.host.kalshiBase(), this.tried);
+  private fetch(seen: Set<string> = this.seen()): Promise<RangePick> {
+    return fetchRangeQuestion(seen, this.host.kalshiBase(), this.tried, Math.random, Date.now(), this.filter());
   }
 
   private async next() {
@@ -81,7 +103,7 @@ export class RangePracticeModal extends Modal {
   }
 
   private ask(pick: RangePick) {
-    const { q, reading } = pick;
+    const { q, reading, topics } = pick;
     const gen = this.gen;
     const el = this.contentEl;
     el.empty();
@@ -89,7 +111,7 @@ export class RangePracticeModal extends Modal {
     // Look for the next one now, so it's ready when you are (a failure just means looking again then).
     const seen = this.seen();
     seen.add(q.id);
-    this.upcoming = fetchRangeQuestion(seen, this.host.kalshiBase(), this.tried);
+    this.upcoming = this.fetch(seen);
     this.upcoming.catch(() => undefined);
 
     el.createEl("p", { cls: "fj-q", text: q.src.title });
@@ -106,7 +128,7 @@ export class RangePracticeModal extends Modal {
       const qs = practicePoints(q, points.values);
       if (typeof qs === "string") { err.setText(qs); return; }
       busy = true;
-      const record = rangeRecord(q, qs, reading, Date.now());
+      const record = rangeRecord(q, qs, reading, Date.now(), topics);
       try { await this.host.saveRangePractice({ record }); } catch (e) { err.setText((e as Error).message); busy = false; return; }
       if (gen !== this.gen) return;
       this.reveal(record);

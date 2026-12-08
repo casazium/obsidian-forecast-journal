@@ -18,7 +18,7 @@ import { Forecast, fmtPct, isDue, today, yourForecastText } from "./schema";
 import { listForecasts } from "./store";
 import { stamp } from "./history";
 import { PracticeRecord, practiceStats } from "./practice";
-import { PRACTICE_ROWS, Verdict, rangeRows, yesNoRows } from "./practice-history";
+import { PRACTICE_ROWS, Verdict, rangeRows, topicRows, yesNoRows } from "./practice-history";
 import { RangePracticeRecord, rangePracticeStats } from "./practice-ranges";
 
 export interface DashboardHost extends ResolverHost, InlineHost {
@@ -707,6 +707,25 @@ export class ForecastDashboard extends MarkdownRenderChild {
       if (all > shown) root.createDiv({ cls: "fj-muted fj-note", text: `The latest ${shown} of ${all}. Export forecasts to CSV has them all.` });
     };
     const day = (at: number) => (Number.isFinite(at) ? stamp(at).slice(0, 10) : "");
+
+    const topics = topicRows(yesNo, ranges);
+    if (topics.length) {
+      root.createEl("h5", { text: "By topic" });
+      const table = root.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
+      const hr = table.createEl("thead").createEl("tr");
+      for (const h of ["Topic", "Answers", "Yes/no Brier", "80% ranges held", "Vs the market"]) hr.createEl("th", { text: h });
+      const tb = table.createEl("tbody");
+      for (const t of topics) {
+        const tr = tb.createEl("tr");
+        tr.createEl("td", { text: t.label });
+        tr.createEl("td", { text: String(t.yesNo + t.ranges), cls: "fj-num" });
+        tr.createEl("td", { text: t.brier === undefined ? "—" : `${b3(t.brier)} (${t.yesNo})`, cls: "fj-num" });
+        tr.createEl("td", { text: t.decided ? `${t.held} of ${t.decided}` : "—", cls: "fj-num" });
+        tr.createEl("td", { text: t.wins + t.losses ? record(t.wins, t.losses) : "—", cls: "fj-num" });
+      }
+      stackOnPhones(table);
+      root.createDiv({ cls: "fj-muted fj-note", text: "An answer on two topics counts in both. Other: answers from before topics were kept, or on none of them." });
+    }
 
     if (yesNo.length) {
       root.createEl("h5", { text: `Yes/no practice (${yesNo.length})` });
