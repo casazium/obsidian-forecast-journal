@@ -18,7 +18,7 @@ import { Forecast, fmtPct, isDue, today, yourForecastText } from "./schema";
 import { listForecasts } from "./store";
 import { stamp } from "./history";
 import { PracticeRecord, practiceStats } from "./practice";
-import { PRACTICE_ROWS, Verdict, rangeRows, topicRows, yesNoRows } from "./practice-history";
+import { PRACTICE_ROWS, Verdict, practiceTrend, rangeRows, topicRows, yesNoRows } from "./practice-history";
 import { RangePracticeRecord, rangePracticeStats } from "./practice-ranges";
 
 export interface DashboardHost extends ResolverHost, InlineHost {
@@ -707,6 +707,24 @@ export class ForecastDashboard extends MarkdownRenderChild {
       if (all > shown) root.createDiv({ cls: "fj-muted fj-note", text: `The latest ${shown} of ${all}. Export forecasts to CSV has them all.` });
     };
     const day = (at: number) => (Number.isFinite(at) ? stamp(at).slice(0, 10) : "");
+
+    const trend = practiceTrend(yesNo, ranges);
+    if (trend.length) {
+      root.createEl("h5", { text: "Trend" });
+      const table = root.createDiv({ cls: "fj-table-scroll" }).createEl("table", { cls: "fj-table" });
+      const hr = table.createEl("thead").createEl("tr");
+      for (const h of ["Answers", "Yes/no Brier", "You vs the market", "80% ranges held"]) hr.createEl("th", { text: h });
+      const tb = table.createEl("tbody");
+      for (const t of trend) {
+        const tr = tb.createEl("tr");
+        tr.createEl("td", { text: t.label });
+        tr.createEl("td", { text: t.brier === undefined ? "—" : `${b3(t.brier)} (${t.yesNo})`, cls: "fj-num" });
+        tr.createEl("td", { text: t.vsMarketN ? `${b3(t.youVsMarket)} vs ${b3(t.market)} (${t.vsMarketN})` : "—", cls: "fj-num" });
+        tr.createEl("td", { text: t.decided ? `${t.held} of ${t.decided} (${fmtPct(t.held / t.decided)})` : "—", cls: "fj-num" });
+      }
+      stackOnPhones(table);
+      root.createDiv({ cls: "fj-muted fj-note", text: "Your latest answers of each kind against all of them. Lower Brier is better; 80% ranges should hold the answer about 80% of the time." });
+    }
 
     const topics = topicRows(yesNo, ranges);
     if (topics.length) {

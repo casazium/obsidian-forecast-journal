@@ -2,6 +2,7 @@ import { App, Modal, Setting } from "obsidian";
 import { PROVIDER_NAME } from "../types";
 import { DATES_DESC, POINTS_DESC, PointsEditor } from "./numeric-modal";
 import { PracticeChange } from "./practice";
+import { rangeTrendLine } from "./practice-history";
 import { topicSetting } from "./practice-modal";
 import { PracticeFilter, RANGE_KINDS, RangeKindFilter, normalizeKind, normalizeTopic } from "./practice-topics";
 import {
@@ -71,6 +72,8 @@ export class RangePracticeModal extends Modal {
       d.setValue(f.kind).onChange((v) => this.choose({ kind: v as RangeKindFilter }));
     });
     el.createDiv({ cls: "fj-muted fj-practice-stats", text: rangeStatsLine(this.stats()) });
+    const trend = rangeTrendLine(this.host.rangePractice());
+    if (trend) el.createDiv({ cls: "fj-muted fj-practice-stats", text: trend });
   }
 
   private fetch(seen: Set<string> = this.seen()): Promise<RangePick> {

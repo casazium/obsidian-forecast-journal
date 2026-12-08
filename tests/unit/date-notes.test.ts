@@ -11,7 +11,7 @@ import {
   NumericForecast, distOf, fmDays, fmKind, formatNumericPoint, isNumericFm, numericFromFrontmatter, parseNumericPoint, parseResultRange,
 } from "../../src/journal/numeric-note";
 import { createNumeric, mktPart, numericForFile, resolveNumeric, reviewLines, updateNumeric } from "../../src/journal/numeric-store";
-import { cellX, fmtX, lastDeadline, marketMedian, marketMedianText, marketX, rangeText, resultText } from "../../src/journal/scale";
+import { cellX, fmtX, lastDeadline, marketCell, marketMedian, marketMedianText, marketX, rangeText, resultText } from "../../src/journal/scale";
 import { fromFrontmatter } from "../../src/journal/schema";
 import { scoreNumeric } from "../../src/journal/numeric-scoring";
 
@@ -235,6 +235,26 @@ describe("date text", () => {
     assert.equal(cellX(DATE, Infinity), "");
     assert.equal(cellX(DATE, undefined), "");
     assert.equal(cellX({ unit: "%", step: 0.1 }, 0.1 + 0.2), 0.3);
+  });
+
+  it("rounds a value read off the market to a tenth of the step, as the dashboard shows it", () => {
+    assert.equal(marketCell({ unit: "%", step: 0.1 }, 2.71666666667), 2.72);
+    assert.equal(marketCell({ unit: "$", step: 0.01 }, 3.02857142857), 3.029);
+    assert.equal(marketCell({ unit: "k", step: 1 }, 149.5666), 149.6);
+    assert.equal(marketCell({ unit: "", step: 25 }, 1012.4), 1012.5);
+    assert.equal(marketCell({ unit: "%", step: 0.1 }, -0.04999), -0.05);
+    assert.equal(marketCell({ unit: "%", step: 0.1 }, 3), 3);
+  });
+
+  it("leaves a market value as it is without a step, and dates, gaps and the open top as cellX writes them", () => {
+    const late = { edges: MKT.edges, cum: [0.08, 0.2, 0.4], openTop: true };
+    assert.equal(marketCell({ unit: "", step: 0 }, 2.71666666667), 2.71666666667);
+    assert.equal(marketCell({ unit: "", step: NaN }, 2.5), 2.5);
+    assert.equal(marketCell({ unit: "", step: -1 }, 2.55), 2.55);
+    assert.equal(marketCell(DATE, D("2027-05-01")), "2027-05-01");
+    assert.equal(marketCell(DATE, Infinity, late), "after 2027-06-30");
+    assert.equal(marketCell(DATE, undefined), "");
+    assert.equal(marketCell({ unit: "%", step: 0.1 }, undefined), "");
   });
 
   it("never shows a bare day number anywhere a date note's values are written", () => {

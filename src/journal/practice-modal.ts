@@ -3,6 +3,7 @@ import { probabilitySetting } from "./modals";
 import {
   PracticeChange, PracticeQuestion, PracticeRecord, QuestionDetail, askedLine, fetchDetail, fetchQuestion, marketBefore, practiceStats, revealLines, statsLine,
 } from "./practice";
+import { yesNoTrendLine } from "./practice-history";
 import { PRACTICE_TOPICS, answerTopics, normalizeTopic } from "./practice-topics";
 import { parseForecastInput, fmtPct } from "./schema";
 import { SPARSE_BIN } from "./scoring";
@@ -53,6 +54,8 @@ export class PracticeModal extends Modal {
       void this.host.setPracticeTopic(t).then(() => this.next(), () => this.next());
     });
     el.createDiv({ cls: "fj-muted fj-practice-stats", text: statsLine(practiceStats(this.host.practice())) });
+    const trend = yesNoTrendLine(this.host.practice());
+    if (trend) el.createDiv({ cls: "fj-muted fj-practice-stats", text: trend });
   }
 
   private async next() {

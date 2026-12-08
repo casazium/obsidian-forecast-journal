@@ -6,7 +6,7 @@ import { ScoringMode, ownPoints, scoreOne } from "./scoring";
 import { toCsv } from "./csv";
 import { NumericForecast, ownNumericPoints } from "./numeric-note";
 import { scoreNumeric } from "./numeric-scoring";
-import { cellX, marketMedian } from "./scale";
+import { cellX, marketCell, marketMedian } from "./scale";
 import { clean } from "./numeric";
 import { PracticeRecord } from "./practice";
 import { practiceTable, rangePracticeTable } from "./practice-history";
@@ -107,7 +107,7 @@ export function numericHistoryTable(all: NumericForecast[]): (string | number | 
     for (const h of f.history) {
       if (h.t <= 0) continue;
       const med = marketMedian(h.mkt);
-      rows.push([f.question, f.path, stamp(h.t), pts(f, h.qs), med !== undefined ? cellX(f, med, h.mkt) : undefined]);
+      rows.push([f.question, f.path, stamp(h.t), pts(f, h.qs), med !== undefined ? marketCell(f, med, h.mkt) : undefined]);
     }
   }
   return [[...NUMERIC_HISTORY_COLUMNS], ...rows];

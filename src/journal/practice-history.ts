@@ -3,7 +3,7 @@ import { marketQuantile } from "./numeric-markets";
 import { PracticeRecord } from "./practice";
 import { RangePracticeRecord, asOfDay, eventUrl, marketReading, readableRangeRecord, scaleOf, scoreRangePractice } from "./practice-ranges";
 import { isoOf } from "./dates";
-import { cellX, rangeText, resultText } from "./scale";
+import { cellX, marketCell, rangeText, resultText } from "./scale";
 import { brier } from "./scoring";
 import { clean } from "./numeric";
 import { PRACTICE_TOPICS, cleanTopics, topicLabel } from "./practice-topics";
@@ -158,6 +158,93 @@ export function topicRows(yesNo: YesNoRow[], ranges: RangeRow[]): TopicRow[] {
 /** A record's topics as the CSV gives them: labels, "; " between. */
 const topicsCell = (x: unknown) => cleanTopics(x).map(topicLabel).join("; ") || undefined;
 
+// ---------------------------------------------------------------- Trend
+
+/** Latest answers compared with all of them: is practice making you better? */
+export const TREND_WINDOWS = [20, 50] as const;
+
+export interface TrendRow {
+  /** How many of the latest answers of each kind; undefined for all of them. */
+  size?: number;
+  label: string;
+  yesNo: number;
+  /** Your mean Brier on those yes/no answers. */
+  brier?: number;
+  /** Those with a market price, and both means over just them. */
+  vsMarketN: number;
+  youVsMarket?: number;
+  market?: number;
+  ranges: number;
+  /** 80% ranges that held the answer, of those it could tell. */
+  held: number;
+  decided: number;
+}
+
+const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : undefined);
+
+/** One row of the trend over some yes/no and number and date answers. */
+function trendRow(label: string, size: number | undefined, yn: YesNoRow[], rg: RangeRow[]): TrendRow {
+  const h2h = yn.filter((r) => r.market !== undefined);
+  const decided = rg.filter((r) => r.in80 !== undefined);
+  return {
+    ...(size !== undefined ? { size } : {}), label,
+    yesNo: yn.length, brier: avg(yn.map((r) => r.you)),
+    vsMarketN: h2h.length, youVsMarket: avg(h2h.map((r) => r.you)), market: avg(h2h.map((r) => r.market!)),
+    ranges: rg.length, held: decided.filter((r) => r.in80).length, decided: decided.length,
+  };
+}
+
+/**
+ * Your latest 20 and 50 answers of each kind, then all of them (the rows come newest first, as `yesNoRows` and
+ * `rangeRows` give them). A window is left out until some kind has more answers than it, since it would be the
+ * same as all; with no window to show, there's no trend.
+ */
+export function practiceTrend(yesNo: YesNoRow[], ranges: RangeRow[]): TrendRow[] {
+  const most = Math.max(yesNo.length, ranges.length);
+  const windows = TREND_WINDOWS.filter((k) => most > k);
+  if (!windows.length) return [];
+  return [
+    ...windows.map((k) => trendRow(`Latest ${k}`, k, yesNo.slice(0, k), ranges.slice(0, k))),
+    trendRow("All", undefined, yesNo, ranges),
+  ];
+}
+
+const fmt3 = (x: number) => x.toFixed(3);
+const pct0 = (x: number) => `${Math.round(x * 100)}%`;
+/** Whether a Brier score is better than another, as rounded to the 3 places shown. */
+function compared(latest: number, all: number): string {
+  const d = Math.round(latest * 1000) - Math.round(all * 1000);
+  return d < 0 ? "better than" : d > 0 ? "worse than" : "the same as";
+}
+
+/**
+ * For the yes/no practice window, once there are more answers than the first window: your Brier on the
+ * latest ones against all of them. Undefined before that.
+ */
+export function yesNoTrendLine(records: PracticeRecord[]): string | undefined {
+  const rows = yesNoRows(records);
+  const k = TREND_WINDOWS[0];
+  if (rows.length <= k) return undefined;
+  const latest = avg(rows.slice(0, k).map((r) => r.you))!, all = avg(rows.map((r) => r.you))!;
+  return `Your latest ${k}: Brier ${fmt3(latest)}, ${compared(latest, all)} your ${fmt3(all)} over all ${rows.length} (lower is better).`;
+}
+
+/**
+ * For the number and date practice window, likewise: how often your latest 80% ranges held the answer
+ * against all of them. Undefined before that.
+ */
+export function rangeTrendLine(records: RangePracticeRecord[]): string | undefined {
+  const rows = rangeRows(records);
+  const k = TREND_WINDOWS[0];
+  if (rows.length <= k) return undefined;
+  const t = practiceTrend([], rows);
+  const latest = t[0], all = t[t.length - 1];
+  // Undecided: every answer was only known as a range running across one of your 80% points.
+  if (!latest.decided) return `Your latest ${k}: can't tell yet whether your 80% ranges held the answers.`;
+  const rate = (r: TrendRow) => `${r.held} of ${r.decided} (${pct0(r.held / r.decided)})`;
+  return `Your latest ${k}: 80% ranges held ${rate(latest)}, against ${rate(all)} over all ${rows.length} (aim for 80%).`;
+}
+
 // ---------------------------------------------------------------- CSV
 
 /** Probabilities as fractions and scores, to 4 places, as in the forecast export. */
@@ -186,15 +273,15 @@ export const RANGE_PRACTICE_COLUMNS = [
 /**
  * One row per number or date practice answer, newest first. `quantiles` are your 10%, median and 90%
  * ("; " between; dates as YYYY-MM-DD, like the answer), `market_median` / `market_low` / `market_high`
- * the market's median and 80% range as of `as_of` ("after YYYY-MM-DD" past a date market's last
- * deadline), `in_80` / `in_50` 1 or 0 (blank when it can't tell), `pit` where the answer fell in your
+ * the market's median and 80% range as of `as_of`, rounded to a tenth of the step ("after YYYY-MM-DD" past a
+ * date market's last deadline), `in_80` / `in_50` 1 or 0 (blank when it can't tell), `pit` where the answer fell in your
  * range, and the RPS of you and the market (lower is better).
  */
 export function rangePracticeTable(records: RangePracticeRecord[]): (string | number | undefined)[][] {
   const rows = rangeRows(records).map(({ record: r, url, in80, in50, pit, you, marketScore, verdict }) => {
     const s = scaleOf(r);
     const res = r.result;
-    const mq = (p: number) => (r.mkt ? cellX(s, marketQuantile(r.mkt, p), r.mkt) : undefined);
+    const mq = (p: number) => (r.mkt ? marketCell(s, marketQuantile(r.mkt, p), r.mkt) : undefined);
     const one = (x: number | undefined) => (x === undefined ? undefined : cellX(s, x));
     return [
       r.title, url, topicsCell(r.topics), r.kind, r.kind === "date" ? undefined : r.unit || undefined, r.kind === "date" ? undefined : clean(r.step),

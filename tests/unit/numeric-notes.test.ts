@@ -723,6 +723,7 @@ describe("numeric CSV", () => {
     assert.equal(t.length, 4); // the point with no time is left out
     assert.deepEqual(t[1].slice(0, 4), ["CPI YoY for November?", "F/a.md", "2026-12-01 10:00", "3.4; 3.7; 4.1"]);
     near(t[1][4] as number, 3.65);
+    assert.equal(t[1][4], Math.round((t[1][4] as number) * 100) / 100); // rounded to a tenth of the 0.1 step
     assert.equal(t[2][4], undefined);
   });
 

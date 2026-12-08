@@ -7,7 +7,8 @@ import { parseCsv } from "../../src/journal/csv";
 import { stamp } from "../../src/journal/history";
 import { PracticeRecord } from "../../src/journal/practice";
 import {
-  PRACTICE_COLUMNS, RANGE_PRACTICE_COLUMNS, practiceTable, rangePracticeTable, rangeRows, readablePractice, topicRows, verdictOf, yesNoRows,
+  PRACTICE_COLUMNS, RANGE_PRACTICE_COLUMNS, TREND_WINDOWS, practiceTable, practiceTrend, rangePracticeTable, rangeRows, rangeTrendLine, readablePractice,
+  topicRows, verdictOf, yesNoRows, yesNoTrendLine,
 } from "../../src/journal/practice-history";
 import { RangePracticeRecord, readableRangeRecord, scoreRangePractice } from "../../src/journal/practice-ranges";
 
@@ -165,6 +166,8 @@ describe("practice CSV tables", () => {
     assert.equal(cell("url"), "https://kalshi.com/markets/kxcpi/kxcpi-26oct");
     assert.ok(typeof cell("market_median") === "number" && typeof cell("market_low") === "number" && typeof cell("market_high") === "number");
     assert.ok((cell("market_low") as number) < (cell("market_median") as number) && (cell("market_median") as number) < (cell("market_high") as number));
+    // Rounded to a tenth of the 0.1 step, as the dashboard shows them.
+    for (const k of ["market_median", "market_low", "market_high"]) assert.equal(cell(k), Math.round((cell(k) as number) * 100) / 100, k);
     assert.deepEqual([cell("in_80"), cell("in_50")], [1, 1]);
     const sc = scoreRangePractice(NUM);
     assert.equal(cell("your_rps"), Math.round(sc.you! * 10000) / 10000);
@@ -300,5 +303,103 @@ describe("practice CSV topics", () => {
   it("keeps the topics column in both tables' headers", () => {
     assert.ok(PRACTICE_COLUMNS.includes("topics"));
     assert.ok(RANGE_PRACTICE_COLUMNS.includes("topics"));
+  });
+});
+
+describe("practice trend", () => {
+  /** n yes/no answers on YES, newest first: the newest `good` said 90% (Brier 0.01), the rest 50% (Brier 0.25). */
+  const answers = (n: number, good: number, market?: number) => Array.from({ length: n }, (_, i) =>
+    YN({ id: `q${i}`, at: T("2026-12-01T10:00:00") - i * DAY, p: i < good ? 0.9 : 0.5, yes: true, ...(market === undefined ? { marketP: undefined } : { marketP: market }) }));
+  /** n number answers, newest first; the newest `held` hold the answer in your 80% range, the rest miss. */
+  const rangeAnswers = (n: number, held: number) => Array.from({ length: n }, (_, i) =>
+    ({ ...NUM, id: `kalshi:E${i}`, at: T("2026-12-01T10:00:00") - i * DAY, ...(i < held ? {} : { qs: [0.6, 0.7, 0.8] }) }));
+  const trend = (yn: PracticeRecord[], rg: RangePracticeRecord[] = []) => practiceTrend(yesNoRows(yn), rangeRows(rg));
+
+  it("has nothing to show until some kind has more answers than the first window", () => {
+    assert.deepEqual(trend([]), []);
+    assert.deepEqual(trend(answers(TREND_WINDOWS[0], 5), rangeAnswers(TREND_WINDOWS[0], 5)), []);
+  });
+
+  it("compares the latest 20 with all, then adds the latest 50 past 50", () => {
+    assert.deepEqual(trend(answers(21, 0)).map((t) => [t.label, t.size, t.yesNo]), [["Latest 20", 20, 20], ["All", undefined, 21]]);
+    assert.deepEqual(trend(answers(51, 0)).map((t) => [t.label, t.yesNo]), [["Latest 20", 20], ["Latest 50", 50], ["All", 51]]);
+    assert.ok(!("size" in trend(answers(21, 0)).at(-1)!));
+  });
+
+  it("averages your Brier over the latest answers, newest first", () => {
+    const [latest, all] = trend(answers(40, 20));
+    near(latest.brier, 0.01); // the newest 20 said 90% on YES
+    near(all.brier, (20 * 0.01 + 20 * 0.25) / 40);
+  });
+
+  it("compares you with the market on the same questions only", () => {
+    const yn = [...answers(15, 15, 0.6), ...answers(10, 0).map((r, i) => ({ ...r, id: `x${i}`, at: r.at - 30 * DAY }))];
+    const [latest, all] = trend(yn);
+    assert.deepEqual([latest.yesNo, latest.vsMarketN, all.vsMarketN], [20, 15, 15]);
+    near(latest.youVsMarket, 0.01);
+    near(latest.market, 0.16);
+    near(latest.brier, (15 * 0.01 + 5 * 0.25) / 20);
+  });
+
+  it("has no market comparison without market prices", () => {
+    const [latest] = trend(answers(25, 0));
+    assert.equal(latest.vsMarketN, 0);
+    assert.equal(latest.youVsMarket, undefined);
+    assert.equal(latest.market, undefined);
+  });
+
+  it("counts 80% ranges held among the latest number and date answers", () => {
+    const [latest, all] = trend([], rangeAnswers(30, 18));
+    assert.deepEqual([latest.ranges, latest.held, latest.decided], [20, 18, 20]);
+    assert.deepEqual([all.ranges, all.held, all.decided], [30, 18, 30]);
+    assert.equal(latest.yesNo, 0);
+    assert.equal(latest.brier, undefined);
+  });
+
+  it("windows each kind by its own latest answers when one kind has few", () => {
+    const [latest, all] = trend(answers(25, 0), rangeAnswers(3, 3));
+    assert.deepEqual([latest.yesNo, latest.ranges, all.ranges], [20, 3, 3]);
+  });
+
+  it("can't tell ranges whose answer runs across yours, and leaves out answers it can't read", () => {
+    const across = { ...NUM, id: "kalshi:across", at: T("2026-12-02T10:00:00"), result: { lo: 0.2, hi: 0.6 } };
+    const bad = [YN({ id: "bad", p: NaN }), { ...NUM, id: "kalshi:bad", qs: [1] }];
+    const [latest] = trend([...answers(21, 0), bad[0] as PracticeRecord], [across, ...rangeAnswers(20, 20), bad[1] as RangePracticeRecord]);
+    assert.equal(latest.yesNo, 20);
+    assert.equal(latest.ranges, 20);
+    assert.equal(latest.decided, 19);
+  });
+});
+
+describe("practice trend lines", () => {
+  const answers = (n: number, good: number) => Array.from({ length: n }, (_, i) =>
+    YN({ id: `q${i}`, at: T("2026-12-01T10:00:00") - i * DAY, p: i < good ? 0.9 : 0.5, yes: true }));
+  const rangeAnswers = (n: number, held: number) => Array.from({ length: n }, (_, i) =>
+    ({ ...NUM, id: `kalshi:E${i}`, at: T("2026-12-01T10:00:00") - i * DAY, ...(i < held ? {} : { qs: [0.6, 0.7, 0.8] }) }));
+
+  it("says nothing until there are more than 20 answers", () => {
+    assert.equal(yesNoTrendLine([]), undefined);
+    assert.equal(yesNoTrendLine(answers(20, 0)), undefined);
+    assert.equal(rangeTrendLine(rangeAnswers(20, 10)), undefined);
+    assert.equal(yesNoTrendLine([...answers(20, 0), YN({ id: "bad", p: NaN })]), undefined);
+  });
+
+  it("says whether your latest Brier is better, worse or the same as rounded", () => {
+    assert.equal(yesNoTrendLine(answers(40, 20)), "Your latest 20: Brier 0.010, better than your 0.130 over all 40 (lower is better).");
+    const worse = answers(40, 20).map((r, i) => ({ ...r, p: i < 20 ? 0.5 : 0.9 }));
+    assert.equal(yesNoTrendLine(worse), "Your latest 20: Brier 0.250, worse than your 0.130 over all 40 (lower is better).");
+    assert.equal(yesNoTrendLine(answers(21, 0)), "Your latest 20: Brier 0.250, the same as your 0.250 over all 21 (lower is better).");
+    // 0.25 and 0.2502 both show as 0.250: the same, not worse.
+    const nearly = [...answers(30, 0), YN({ id: "z", at: 0, p: 0.49, yes: true })];
+    assert.match(yesNoTrendLine(nearly)!, /0\.250, the same as your 0\.25\d over all 31/);
+  });
+
+  it("gives how often your latest 80% ranges held against all of them", () => {
+    assert.equal(rangeTrendLine(rangeAnswers(30, 18)), "Your latest 20: 80% ranges held 18 of 20 (90%), against 18 of 30 (60%) over all 30 (aim for 80%).");
+  });
+
+  it("says so when none of the latest ranges can be told", () => {
+    const across = Array.from({ length: 21 }, (_, i) => ({ ...NUM, id: `kalshi:A${i}`, at: 1000 - i, result: { lo: 0.2, hi: 0.6 } }));
+    assert.equal(rangeTrendLine(across), "Your latest 20: can't tell yet whether your 80% ranges held the answers.");
   });
 });

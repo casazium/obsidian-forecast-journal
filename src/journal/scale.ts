@@ -83,3 +83,14 @@ export function cellX(s: Scale, x: number | undefined, c?: MarketCdf): string | 
   if (!Number.isFinite(x)) return c ? `after ${isoOf(lastDeadline(c))}` : "";
   return isoOf(x);
 }
+
+/**
+ * A value read off the market for a CSV cell: as `cellX`, with a number rounded to a tenth of its step, as the
+ * dashboard and the practice reveal show it (2.72 rather than 2.71666666667 for a step of 0.1). Without a step
+ * it's left as it is.
+ */
+export function marketCell(s: Scale, x: number | undefined, c?: MarketCdf): string | number {
+  if (x === undefined || isDateScale(s) || !Number.isFinite(x) || !(s.step > 0)) return cellX(s, x, c);
+  const unit = s.step / 10;
+  return clean(Math.round(x / unit) * unit);
+}

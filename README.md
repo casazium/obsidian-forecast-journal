@@ -403,6 +403,12 @@ your record against the market on numbers and dates, a **By topic** table (answe
 question links to its market). The By topic table appears once some answer has a topic. An answer on two
 topics counts in both, and answers from before topics were kept show as *Other*. **Export forecasts to CSV** writes them all.
 
+**Getting better?** Once you have more than 20 answers of a kind, a **Trend** table compares your latest 20
+(and, past 50, your latest 50) with all of them: your yes/no Brier, you against the market on the same
+questions, and how often your 80% ranges held the answer. Each kind is counted by its own latest answers. The
+practice windows say the same in a line under the running score, e.g. "Your latest 20: Brier 0.150, better
+than your 0.180 over all 64".
+
 ### Inline forecasts
 
 ![Inline forecasts rendered as live chips in a note](docs/inline.png)
@@ -455,7 +461,8 @@ startup a notice summarises the list; click it to open the dashboard. All thresh
     answer, whether it was in your 80% and 50% ranges, where it fell, your and the market's RPS) and
     `… numbers history.csv` (each committed set of points, with the market's median then). Points are
     separated by `; `. A date forecast's dates are `YYYY-MM-DD`, and a market median past a date market's last
-    deadline is `after YYYY-MM-DD`.
+    deadline is `after YYYY-MM-DD`. Values read off the market (its median and 80% range) are rounded to a tenth
+    of the step, as the dashboard shows them.
   - With practice answers, `… practice.csv` (yes/no: the question's topics, your probability and the market's a week before close,
     the outcome, both Brier scores and who did better) and `… practice ranges.csv` (numbers and dates: the topics, your
     points, the answer, the market's median and 80% range as of the day you forecast from, whether your
