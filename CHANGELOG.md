@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.16.0
+
+### New
+- **Manifold multiple choice.** A Manifold multiple choice question whose answers add up to 100% can back a
+  multiple-choice forecast, as a Kalshi or Polymarket event can: paste its link in **New forecast** (Kind:
+  Multiple choice) or link one later, and pick the answers you want as options. Updates re-read its
+  probabilities, and it resolves automatically: the answer it resolves to wins (Other if you didn't pick it);
+  cancelled, split between answers or resolved to probabilities, it's void. A ```` ```market ```` block of one
+  shows its answers live, like an event card.
+
+### Changed
+- Pasting a Manifold multiple choice question into a yes/no forecast now says to set Kind to Multiple choice.
+
 ## 0.15.0
 
 ### New
