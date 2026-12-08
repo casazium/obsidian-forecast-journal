@@ -661,12 +661,22 @@ describe("linkForecast (multiple choice)", () => {
     assert.match(app.body(file.path), /linked to kalshi:KXEV \("Carol" renamed to Other\)/);
   });
 
+  it("links a Manifold multiple choice question, its answers' ids as the option markets", async () => {
+    const app = new FakeApp();
+    const file = note(app);
+    await linkForecast(app as never, file, { market: { provider: "manifold", id: "who-wins" }, optionMarkets: ["a1", "a2", ""], marketProbs: [0.4, 0.35, 0.25] }, LINK_AT);
+    const fm = app.fm(file.path);
+    assert.deepEqual([fm.market, fm.option_markets, fm.market_p], ["manifold:who-wins", ["a1", "a2", ""], [0.4, 0.35, 0.25]]);
+    assert.match(app.body(file.path), /^\n```market\nmanifold:who-wins\n```\n/);
+    const f = forecastForFile(app as never, file)!;
+    assert.deepEqual([f.market, f.optionMarkets, f.marketProbs], [{ provider: "manifold", id: "who-wins", outcome: undefined }, ["a1", "a2", ""], [0.4, 0.35, 0.25]]);
+  });
+
   it("refuses bad links, writing nothing", async () => {
     const app = new FakeApp();
     const file = note(app);
     const before = app.read(file.path);
     const good = { market: ev, optionMarkets: ["KA", "KB", ""], marketProbs: [0.4, 0.35, 0.25] };
-    await assert.rejects(linkForecast(app as never, file, { ...good, market: { provider: "manifold", id: "m" } }, LINK_AT), /Only Kalshi and Polymarket/);
     await assert.rejects(linkForecast(app as never, file, { ...good, optionMarkets: undefined }, LINK_AT), /needs its answer/);
     await assert.rejects(linkForecast(app as never, file, { ...good, optionMarkets: ["KA", "", ""] }, LINK_AT), /needs its answer/);
     await assert.rejects(linkForecast(app as never, file, { ...good, marketProbs: undefined }, LINK_AT), /no prices/);

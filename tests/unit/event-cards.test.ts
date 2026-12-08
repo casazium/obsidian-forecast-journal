@@ -1,13 +1,13 @@
-import { ok, routes } from "../helpers";
+import { manifold, ok, routes } from "../helpers";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { __requests, __setRequestHandler } from "obsidian";
 import {
   AnswerQuote, EventQuote, RERANK_MS, STREAM_CAP, answerPrice, applyStream, byPrice, eventSummary, gammaEventQuote,
-  kalshiEventQuote, mergeEvent, moveOf, rerank, settledSummary, shownAnswers, streamTokens,
+  kalshiEventQuote, manifoldEventQuote, mergeEvent, moveOf, rerank, settledSummary, shownAnswers, streamTokens,
 } from "../../src/event-quote";
 import { detectKind } from "../../src/detect";
-import { KalshiEventFeed, PolymarketEventFeed, REREAD_MS } from "../../src/event-feeds";
+import { KalshiEventFeed, ManifoldEventFeed, PolymarketEventFeed, REREAD_MS } from "../../src/event-feeds";
 import { MarketHub } from "../../src/hub";
 import { PolymarketSocket, TokenSink } from "../../src/polymarket";
 import type { MarketSpec } from "../../src/types";
@@ -302,16 +302,81 @@ describe("gammaEventQuote", () => {
 
 const KB = "https://k.test/v2";
 
+/** A Manifold multiple choice question and its answers. */
+const mfMulti = (answers: unknown[], m: Record<string, unknown> = {}) => manifold({
+  slug: "who", question: "Who wins?", url: "https://manifold.markets/u/who", outcomeType: "MULTIPLE_CHOICE", probability: undefined,
+  shouldAnswersSumToOne: true, closeTime: Date.UTC(2099, 0, 1), answers, ...m,
+});
+const mfAns = (id: string, probability?: number, a: Record<string, unknown> = {}) => ({ id, text: id.toUpperCase(), probability, ...a });
+const NOW = Date.UTC(2026, 11, 8);
+
+describe("manifoldEventQuote", () => {
+  it("lists the answers with their probabilities, all live, in price order", () => {
+    const r = manifoldEventQuote(mfMulti([mfAns("a1", 0.2, { index: 0 }), mfAns("a2", 0.7, { index: 1 }), mfAns("a3", 0.1, { index: 2 })]), NOW)!;
+    assert.deepEqual([r.title, r.url, r.event.exclusive, r.event.ordered], ["Who wins?", "https://manifold.markets/u/who", true, false]);
+    assert.deepEqual(r.event.answers.map((a) => [a.id, a.name, a.state, answerPrice(a), a.live, a.order]), [
+      ["a1", "A1", "open", 0.2, true, undefined], ["a2", "A2", "open", 0.7, true, undefined], ["a3", "A3", "open", 0.1, true, undefined],
+    ]);
+    assert.deepEqual(ids(byPrice(r.event.answers)), ["a2", "a1", "a3"]);
+    assert.equal(eventSummary(r.event), "Listed answers total 100%");
+  });
+  it("keeps Manifold's order for answers that are numbers or ranges", () => {
+    const r = manifoldEventQuote(mfMulti([mfAns("x", 0.5, { text: "10-20", index: 1 }), mfAns("y", 0.3, { text: "<10", index: 0 }), mfAns("z", 0.2, { text: "20+" })]), NOW)!;
+    assert.equal(r.event.ordered, true);
+    assert.deepEqual(r.event.answers.map((a) => a.order), [1, 0, 2]); // no index: its place in the list
+  });
+  it("says several can win when the answers needn't add up to 100%", () => {
+    const r = manifoldEventQuote(mfMulti([mfAns("a1", 0.6), mfAns("a2", 0.7)], { shouldAnswersSumToOne: false }), NOW)!;
+    assert.equal(r.event.exclusive, false);
+    assert.equal(eventSummary(r.event), "Several answers can win");
+  });
+  it("marks answers awaiting a result once the question has closed", () => {
+    const r = manifoldEventQuote(mfMulti([mfAns("a1", 0.6), mfAns("a2", 0.4)], { closeTime: NOW - 1 }), NOW)!;
+    assert.deepEqual(r.event.answers.map((a) => a.state), ["closed", "closed"]);
+    assert.equal(settledSummary(r.event), undefined);
+  });
+  it("shows the winner once resolved, and void when cancelled", () => {
+    const won = manifoldEventQuote(mfMulti([mfAns("a1", 0.6), mfAns("a2", 0.4)], { isResolved: true, resolution: "a2", closeTime: NOW - 1 }), NOW)!;
+    assert.deepEqual(won.event.answers.map((a) => [a.state, answerPrice(a)]), [["no", 0], ["yes", 1]]);
+    assert.equal(settledSummary(won.event), "Settled: A2");
+    const off = manifoldEventQuote(mfMulti([mfAns("a1", 0.6), mfAns("a2", 0.4)], { isResolved: true, resolution: "CANCEL" }), NOW)!;
+    assert.equal(settledSummary(off.event), "Voided");
+  });
+  it("is undefined for anything that isn't a multiple choice question", () => {
+    for (const m of [undefined, null, manifold(), { outcomeType: "MULTIPLE_CHOICE" }]) assert.equal(manifoldEventQuote(m as never, NOW), undefined);
+  });
+  it("leaves out the url when there is none", () => {
+    assert.equal("url" in manifoldEventQuote(mfMulti([], { url: undefined }), NOW)!, false);
+  });
+});
+
 describe("detectKind", () => {
-  it("leaves Manifold questions and known events alone, without asking", async () => {
+  it("leaves known events and Polymarket outcomes alone, without asking", async () => {
     routes({});
-    const m: MarketSpec = { provider: "manifold", id: "q" };
-    assert.equal(await detectKind(m, KB), m);
     const e: MarketSpec = { provider: "kalshi", id: "KXEV", kind: "event" };
     assert.equal(await detectKind(e, KB), e);
     const o: MarketSpec = { provider: "polymarket", id: "s", outcome: "No" };
     assert.equal(await detectKind(o, KB), o);
     assert.equal(__requests.length, 0);
+  });
+  it("Manifold: a multiple choice question is an event (under the slug Manifold gives); anything else is a question", async () => {
+    routes({ "/v0/slug/who": ok(mfMulti([mfAns("a1", 0.5)], { slug: "who-2" })) });
+    assert.deepEqual(await detectKind({ provider: "manifold", id: "who" }, KB), { provider: "manifold", id: "who-2", kind: "event" });
+    assert.equal(__requests.length, 1);
+    for (const body of [manifold(), manifold({ outcomeType: "PSEUDO_NUMERIC" }), { outcomeType: "MULTIPLE_CHOICE" }, null]) {
+      routes({ "/v0/slug/": ok(body) });
+      const s: MarketSpec = { provider: "manifold", id: "q" };
+      assert.equal(await detectKind(s, KB), s, JSON.stringify(body));
+    }
+    routes({});
+    const gone: MarketSpec = { provider: "manifold", id: "gone" };
+    assert.equal(await detectKind(gone, KB), gone); // the card says not found
+  });
+  it("Manifold: rate limits and server errors throw", async () => {
+    for (const [r, msg] of [[{ status: 429 }, /Manifold rate limit/], [{ status: 503 }, /Manifold HTTP 503/]] as const) {
+      routes({ "/v0/slug/": r });
+      await assert.rejects(detectKind({ provider: "manifold", id: "q" }, KB), msg);
+    }
   });
   it("Kalshi: a market is a market (one request)", async () => {
     routes({ "/markets/KXM": ok({ market: { ticker: "KXM" } }) });
@@ -404,6 +469,22 @@ describe("MarketHub.resolve", () => {
     assert.ok(__requests.some((u) => u.includes("/events/slug/ev")));
     k.unsubscribe();
     p.unsubscribe();
+    h.dispose();
+  });
+  it("starts a Manifold event feed for a Manifold event spec, and a question feed otherwise", async () => {
+    routes({ "/v0/slug/who": ok(mfMulti([mfAns("a1", 0.6), mfAns("a2", 0.4)])), "/v0/slug/will-it-happen": ok(manifold()) });
+    const h = hub();
+    const got: string[] = [];
+    const e = h.subscribe({ provider: "manifold", id: "who", kind: "event" }, (q) => { if (q.event) got.push("event"); });
+    const m = h.subscribe({ provider: "manifold", id: "will-it-happen" }, (q) => { if (q.last !== undefined) got.push("question"); });
+    e.setVisible(true);
+    m.setVisible(true);
+    await flush();
+    mock.timers.tick(300);
+    await flush();
+    assert.deepEqual(got.sort(), ["event", "question"]);
+    e.unsubscribe();
+    m.unsubscribe();
     h.dispose();
   });
 });
@@ -515,6 +596,53 @@ describe("KalshiEventFeed", () => {
       g.dispose();
     }
     f.dispose();
+  });
+});
+
+describe("ManifoldEventFeed", () => {
+  it("polls the question and publishes its answers, ranked, with baselines", async () => {
+    let p = 0.3;
+    routes({ "/v0/slug/who": () => ok(mfMulti([mfAns("a1", 0.6), mfAns("a2", p)])) });
+    const f = new ManifoldEventFeed("who", () => 30);
+    f.start();
+    await flush();
+    assert.equal(__requests[0], "https://api.manifold.markets/v0/slug/who");
+    assert.deepEqual([f.quote.title, f.quote.url, f.quote.status, f.quote.error, f.quote.transport], ["Who wins?", "https://manifold.markets/u/who", "live", undefined, "poll"]);
+    assert.deepEqual(ids(f.quote.event!), ["a1", "a2"]);
+    assert.equal(f.quote.event!.answers[1].base, 0.3);
+    p = 0.5;
+    mock.timers.tick(30_000);
+    await flush();
+    assert.equal(moveOf(f.quote.event!.answers.find((a) => a.id === "a2")!), 20);
+    f.dispose();
+  });
+  it("marks a resolved question stale", async () => {
+    routes({ "/v0/slug/": ok(mfMulti([mfAns("a1", 0.6), mfAns("a2", 0.4)], { isResolved: true, resolution: "a1" })) });
+    const f = new ManifoldEventFeed("who", () => 30);
+    f.start();
+    await flush();
+    assert.equal(f.quote.status, "stale");
+    assert.equal(settledSummary(f.quote.event!), "Settled: A1");
+    f.dispose();
+  });
+  it("gives up on an unknown question or one that isn't multiple choice; backs off on 429, reports errors and odd bodies", async () => {
+    for (const [r, msg] of [[{ status: 404 }, "Manifold question gone not found"], [ok(manifold()), "This Manifold question is no longer multiple choice"]] as const) {
+      routes({ "/v0/slug/": r });
+      const f = new ManifoldEventFeed("gone", () => 30);
+      f.start();
+      await flush();
+      assert.deepEqual([f.quote.status, f.quote.error, f.running], ["error", msg, false]);
+      f.dispose();
+    }
+    for (const [r, msg] of [[{ status: 429 }, "Manifold rate limit (429), backing off"], [{ status: 500 }, "Manifold HTTP 500"], [ok(null), "Unexpected Manifold response"], [ok({ outcomeType: "MULTIPLE_CHOICE" }), "Unexpected Manifold response"]] as const) {
+      routes({ "/v0/slug/": r });
+      const g = new ManifoldEventFeed("who", () => 30);
+      g.start();
+      await flush();
+      assert.equal(g.quote.error, msg);
+      assert.equal(g.running, true);
+      g.dispose();
+    }
   });
 });
 

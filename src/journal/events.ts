@@ -3,7 +3,8 @@ import { MAX_OPTIONS, fmtPct } from "./schema";
 
 /**
  * Market events for multiple-choice forecasts: a Kalshi event or Polymarket event is a set of yes/no
- * markets, one per answer ("Who will be the next Pope?" has one market per candidate). Everything here
+ * markets, one per answer ("Who will be the next Pope?" has one market per candidate). A Manifold multiple
+ * choice question is read the same way, its answers standing in for the markets. Everything here
  * is pure, so it can be tested without the network; markets.ts reads the events.
  */
 
@@ -11,7 +12,7 @@ import { MAX_OPTIONS, fmtPct } from "./schema";
 export type AnswerState = "open" | "yes" | "no" | "void";
 
 export interface EventAnswer {
-  /** The answer's own market: Kalshi market ticker or Polymarket market slug. */
+  /** The answer's own market: Kalshi market ticker or Polymarket market slug (a Manifold answer's id). */
   id: string;
   /** What the answer is ("Pietro Parolin"). */
   name: string;
@@ -39,8 +40,13 @@ export const MAX_PICKED = MAX_OPTIONS - 1;
 
 /** Why an event can't back a multiple-choice forecast, or undefined if it can. */
 export function eventProblem(e: MarketEvent): string | undefined {
-  if (!e.exclusive) return "More than one answer in this event can win, so it can't be a multiple-choice forecast. Link one of its markets to a yes/no forecast instead.";
-  if (e.answers.filter((a) => a.state === "open").length < 2) return "This event has fewer than two answers still trading.";
+  const manifold = e.spec.provider === "manifold";
+  if (!e.exclusive) {
+    return manifold
+      ? "More than one answer to this question can win (its answers don't add up to 100%), so it can't be a multiple-choice forecast."
+      : "More than one answer in this event can win, so it can't be a multiple-choice forecast. Link one of its markets to a yes/no forecast instead.";
+  }
+  if (e.answers.filter((a) => a.state === "open").length < 2) return `This ${manifold ? "question" : "event"} has fewer than two answers still trading.`;
   return undefined;
 }
 
@@ -160,7 +166,7 @@ export function biggestMove(before: number[], now: number[]): { i: number; delta
 /** The line New forecast shows after looking up an event: "Kalshi event: Who will … · 8 answers trading · ends 2027-01-01". */
 export function describeEvent(e: MarketEvent): string {
   const n = e.answers.filter((a) => a.state === "open").length;
-  return `${PROVIDER_NAME[e.spec.provider]} event: ${e.title} · ${n} answer${n === 1 ? "" : "s"} trading${e.endDate ? ` · ends ${e.endDate}` : ""}`;
+  return `${PROVIDER_NAME[e.spec.provider]} ${e.spec.provider === "manifold" ? "question" : "event"}: ${e.title} · ${n} answer${n === 1 ? "" : "s"} trading${e.endDate ? ` · ends ${e.endDate}` : ""}`;
 }
 
 /**

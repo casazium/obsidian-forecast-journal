@@ -1,4 +1,4 @@
-import { FakeApp, KB, at, forecast, host, kalshiMarket, ok, routes } from "../helpers";
+import { FakeApp, KB, at, forecast, host, kalshiMarket, manifold, ok, routes } from "../helpers";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { Notice, __requests, __setRequestHandler } from "obsidian";
@@ -265,7 +265,7 @@ describe("linked multiple-choice notes", () => {
     assert.equal(f.blind, true);
   });
   it("aren't linked without valid option markets: no market, no market prices, no blind", () => {
-    for (const bad of [{ option_markets: undefined }, { option_markets: ["X", "Y"] }, { market: "manifold:slug" }, { market: "nonsense" }]) {
+    for (const bad of [{ option_markets: undefined }, { option_markets: ["X", "Y"] }, { market: "nonsense" }, { market: "manifold:slug", option_markets: ["a1", "", ""] }]) {
       const f = forecast({ ...LINKED, ...bad, blind: true, history: ["2026-12-08 10:00 · me 20% / 10% / 70% · mkt 5% / 7% / 88%"] });
       assert.equal(f.market, undefined, JSON.stringify(bad));
       assert.equal(f.optionMarkets, undefined);
@@ -273,6 +273,12 @@ describe("linked multiple-choice notes", () => {
       assert.equal(f.blind, undefined);
       assert.equal(f.history[0].ms, undefined);
     }
+  });
+  it("read a Manifold multiple choice question as the event, its answers' ids as the option markets", () => {
+    const f = forecast({ ...LINKED, market: "manifold:next-pope", option_markets: ["a1", "a2", ""] });
+    assert.deepEqual(f.market, { provider: "manifold", id: "next-pope", outcome: undefined });
+    assert.deepEqual(f.optionMarkets, ["a1", "a2", ""]);
+    assert.deepEqual(f.marketProbs, [0.05, 0.07, 0.88]);
   });
   it("ignore market probabilities that don't fit the options", () => {
     assert.equal(forecast({ ...LINKED, market_p: [0.5, 0.5] }).marketProbs, undefined);
@@ -394,8 +400,103 @@ describe("lookupEvent: Kalshi", () => {
     routes({ "/events/": ok(null) });
     await assert.rejects(lookupEvent(K, KB), /Unexpected Kalshi response/);
   });
-  it("refuses Manifold", async () => {
-    await assert.rejects(lookupEvent({ provider: "manifold", id: "x" }, KB), /Manifold questions can't be linked to a multiple-choice forecast/);
+});
+
+/** A Manifold multiple choice question, as `GET /v0/slug/{slug}` returns it. */
+const mfQ = (answers: unknown[], m: Record<string, unknown> = {}) => manifold({
+  slug: "who-wins", question: "Who wins?", url: "https://manifold.markets/someone/who-wins", outcomeType: "MULTIPLE_CHOICE",
+  probability: undefined, shouldAnswersSumToOne: true, closeTime: Date.UTC(2027, 1, 1, 12), answers, ...m,
+});
+const mfA = (id: string, probability: number | undefined, a: Record<string, unknown> = {}) => ({ id, text: id.toUpperCase(), probability, index: 0, isOther: false, ...a });
+const MF = { provider: "manifold" as const, id: "who-wins" };
+
+describe("lookupEvent: Manifold", () => {
+  it("reads a multiple choice question's answers, their probabilities and the close date", async () => {
+    routes({ "/v0/slug/who-wins": ok(mfQ([mfA("a1", 0.5), mfA("a2", 0.3), mfA("a3", 0.2, { text: "  Somebody else  ", isOther: true })])) });
+    const e = await lookupEvent(MF, KB);
+    assert.equal(__requests[0], "https://api.manifold.markets/v0/slug/who-wins");
+    assert.deepEqual([e.spec, e.title, e.exclusive, e.endDate, e.url], [MF, "Who wins?", true, "2027-02-01", "https://manifold.markets/someone/who-wins"]);
+    assert.deepEqual(e.answers, [{ id: "a1", name: "A1", state: "open", p: 0.5 }, { id: "a2", name: "A2", state: "open", p: 0.3 }, { id: "a3", name: "Somebody else", state: "open", p: 0.2 }]);
+    assert.equal(eventProblem(e), undefined);
+    assert.match(describeEvent(e), /^Manifold question: Who wins\? · 3 answers trading · ends 2027-02-01$/);
+  });
+  it("uses the slug Manifold returns, and the slug as the title when there's no question", async () => {
+    routes({ "/v0/slug/": ok(mfQ([mfA("a1", 0.5)], { slug: "who-wins-2", question: undefined, closeTime: undefined, url: undefined })) });
+    const e = await lookupEvent(MF, KB);
+    assert.deepEqual([e.spec.id, e.title, e.endDate, e.url], ["who-wins-2", "who-wins-2", undefined, undefined]);
+  });
+  it("isn't exclusive when its answers don't have to add up to 100%", async () => {
+    for (const v of [false, undefined, "true"]) {
+      routes({ "/v0/slug/": ok(mfQ([mfA("a1", 0.5), mfA("a2", 0.9)], { shouldAnswersSumToOne: v })) });
+      const e = await lookupEvent(MF, KB);
+      assert.equal(e.exclusive, false, String(v));
+      assert.match(eventProblem(e)!, /More than one answer to this question can win/);
+    }
+  });
+  it("says so when fewer than two answers trade", async () => {
+    routes({ "/v0/slug/": ok(mfQ([mfA("a1", 0.5), mfA("a2", 0.5, { resolution: "NO" })])) });
+    assert.equal(eventProblem(await lookupEvent(MF, KB)), "This question has fewer than two answers still trading.");
+  });
+  it("leaves out answers without an id, names one by its id when it has no text, and drops unusable probabilities", async () => {
+    routes({ "/v0/slug/": ok(mfQ([mfA("a1", 1.2), { text: "No id", probability: 0.2 }, mfA("", 0.1), null, mfA("a2", 0.3, { text: "" }), mfA("a3", Number.NaN), mfA("a4", 0, { text: 5 })])) });
+    const e = await lookupEvent(MF, KB);
+    assert.deepEqual(e.answers, [
+      { id: "a1", name: "A1", state: "open" }, { id: "a2", name: "a2", state: "open", p: 0.3 }, { id: "a3", name: "A3", state: "open" }, { id: "a4", name: "a4", state: "open", p: 0 },
+    ]);
+  });
+  it("copes with a question without answers", async () => {
+    routes({ "/v0/slug/": ok(mfQ([], { answers: undefined })) });
+    const e = await lookupEvent(MF, KB);
+    assert.deepEqual(e.answers, []);
+    assert.match(eventProblem(e)!, /fewer than two answers/);
+  });
+  it("reads the winner: the answer the question resolved to wins, the rest lose", async () => {
+    routes({ "/v0/slug/": ok(mfQ([mfA("a1", 0.6), mfA("a2", 0.4)], { isResolved: true, resolution: "a2" })) });
+    const e = await lookupEvent(MF, KB);
+    assert.deepEqual(e.answers.map((a) => [a.state, a.p]), [["no", 0], ["yes", 1]]);
+    assert.deepEqual(eventResolution(e, ["a1", ""]), { winner: 1 });
+    assert.deepEqual(eventResolution(e, ["a2", ""]), { winner: 0 });
+    assert.deepEqual(eventResolution(e, ["a1", "a2"]), { winner: 1 });
+  });
+  it("is void when cancelled, split between answers or resolved to probabilities", async () => {
+    for (const r of ["CANCEL", "MKT", "CHOOSE_MULTIPLE", "cancel"]) {
+      routes({ "/v0/slug/": ok(mfQ([mfA("a1", 0.6), mfA("a2", 0.4)], { isResolved: true, resolution: r })) });
+      const e = await lookupEvent(MF, KB);
+      assert.deepEqual(e.answers.map((a) => [a.state, a.p]), [["void", undefined], ["void", undefined]], r);
+      assert.deepEqual(eventResolution(e, ["a1", ""]), { result: "void" }, r);
+    }
+  });
+  it("leaves it open when the resolution names no answer it has, or it isn't resolved yet", async () => {
+    for (const m of [{ isResolved: true, resolution: "gone" }, { isResolved: true, resolution: null }, { isResolved: false, resolution: "a1" }, { isResolved: true, resolution: "YES" }]) {
+      routes({ "/v0/slug/": ok(mfQ([mfA("a1", 0.6), mfA("a2", 0.4)], m)) });
+      const e = await lookupEvent(MF, KB);
+      assert.deepEqual(e.answers.map((a) => a.state), ["open", "open"], JSON.stringify(m));
+      assert.equal(eventResolution(e, ["a1", ""]), null);
+    }
+  });
+  it("uses an answer's own resolution first (questions whose answers resolve one by one)", async () => {
+    routes({ "/v0/slug/": ok(mfQ([mfA("a1", 0.6, { resolution: "YES" }), mfA("a2", 0.4, { resolution: "NO" }), mfA("a3", 0.1, { resolution: "CANCEL" }), mfA("a4", 0.1, { resolution: "MKT" }), mfA("a5", 0.2)], { shouldAnswersSumToOne: false })) });
+    assert.deepEqual((await lookupEvent(MF, KB)).answers.map((a) => [a.id, a.state, a.p]), [["a1", "yes", 1], ["a2", "no", 0], ["a3", "void", undefined], ["a4", "void", undefined], ["a5", "open", 0.2]]);
+    routes({ "/v0/slug/": ok(mfQ([mfA("a1", 0.6), mfA("a2", 0.4, { resolution: "NO" })], { isResolved: true, resolution: "a1" })) });
+    assert.deepEqual((await lookupEvent(MF, KB)).answers.map((a) => a.state), ["yes", "no"]);
+  });
+  it("refuses yes/no and other kinds of question, saying what to do", async () => {
+    routes({ "/v0/slug/": ok(manifold()) });
+    await assert.rejects(lookupEvent(MF, KB), /That's a yes\/no Manifold question; set Kind to Yes\/no/);
+    for (const [type, words] of [["PSEUDO_NUMERIC", "pseudo numeric"], ["POLL", "poll"], [undefined, "non-binary"]] as const) {
+      routes({ "/v0/slug/": ok(manifold({ outcomeType: type })) });
+      await assert.rejects(lookupEvent(MF, KB), new RegExp(`That's a ${words} question; only multiple choice Manifold questions can back a multiple-choice forecast`), String(type));
+    }
+  });
+  it("says which question wasn't found, and passes other errors on", async () => {
+    routes({});
+    await assert.rejects(lookupEvent(MF, KB), /Manifold question "who-wins" not found/);
+    routes({ "/v0/slug/": { status: 429 } });
+    await assert.rejects(lookupEvent(MF, KB), /Rate limited/);
+    for (const body of [null, {}, { question: "No slug" }]) {
+      routes({ "/v0/slug/": ok(body) });
+      await assert.rejects(lookupEvent(MF, KB), /Unexpected Manifold response/);
+    }
   });
 });
 
@@ -497,6 +598,14 @@ describe("checkEvent", () => {
     routes({ "/events/": kEvent([kMkt("KXEV-26-A", { result: "no" }), kMkt("KXEV-26-B", { result: "yes" })]) });
     assert.deepEqual(await checkEvent(K, ["KXEV-26-A", ""], KB), { resolution: { winner: 1 } });
   });
+  it("reads a Manifold question: its probabilities while open, its winner once resolved", async () => {
+    routes({ "/v0/slug/": ok(mfQ([mfA("a1", 0.5), mfA("a2", 0.3), mfA("a3", 0.2)])) });
+    const r = await checkEvent(MF, ["a2", "a1", ""], KB);
+    assert.equal(r.resolution, null);
+    closeAll(r.ps, [0.3, 0.5, 0.2]);
+    routes({ "/v0/slug/": ok(mfQ([mfA("a1", 0.5), mfA("a2", 0.3), mfA("a3", 0.2)], { isResolved: true, resolution: "a3" })) });
+    assert.deepEqual(await checkEvent(MF, ["a2", "a1", ""], KB), { resolution: { winner: 2 } });
+  });
 });
 
 // ---------- writing notes ----------
@@ -529,9 +638,16 @@ describe("createForecast linked to an event", () => {
     assert.equal(fm.market, "kalshi:KXNEWPOPE-70");
     assert.ok(!("market_p" in fm) && !("blind" in fm));
   });
-  it("refuses Manifold, option markets that don't fit, and market probabilities that don't fit", async () => {
+  it("links a Manifold multiple choice question like an event", async () => {
     const app = new FakeApp();
-    await assert.rejects(createForecast(app as never, "F", { ...base, market: { provider: "manifold", id: "x" } }), /Each option needs its market/);
+    const file = await createForecast(app as never, "F", { ...base, market: { provider: "manifold", id: "who-wins" } });
+    const fm = app.fm(file.path);
+    assert.equal(fm.market, "manifold:who-wins");
+    assert.deepEqual(fm.option_markets, base.optionMarkets);
+    assert.deepEqual(forecastForFile(app as never, file)!.optionMarkets, base.optionMarkets);
+  });
+  it("refuses option markets that don't fit, and market probabilities that don't fit", async () => {
+    const app = new FakeApp();
     await assert.rejects(createForecast(app as never, "F", { ...base, optionMarkets: ["X", ""] }), /Each option needs its market/);
     await assert.rejects(createForecast(app as never, "F", { ...base, optionMarkets: ["X", "", ""] }), /Each option needs its market/);
     for (const ms of [[0.5, 0.5], [0.5, 0.5, 0.5], [0.5, 0.6, -0.1], [NaN, 0.5, 0.5]]) {
@@ -631,6 +747,25 @@ describe("checkAllResolutions with linked multiple choice", () => {
     assert.deepEqual([app.fm("F/won.md").result, app.fm("F/other.md").result, app.fm("F/void.md").status, app.fm("F/won.md").resolution_source], ["A", "Other", "void", "kalshi"]);
     closeAll(observed["F/open.md"] as number[], [0.3, 0.7]);
     assert.equal(app.fm("F/open.md").status, undefined);
+  });
+  it("resolves and tracks linked Manifold questions", async () => {
+    const app = new FakeApp();
+    const linked = (slug: string) => ({ type: "forecast", question: slug, market: `manifold:${slug}`, options: ["A", "Other"], option_markets: ["a1", ""], forecast: [0.6, 0.4], history: ["2026-12-01 10:00 · me 60% / 40%"] });
+    for (const s of ["mf-won", "mf-other", "mf-void", "mf-open"]) app.add(`F/${s}.md`, linked(s), "## Log\n");
+    const two = (m: Record<string, unknown> = {}) => ok(mfQ([mfA("a1", 0.25), mfA("a2", 0.75)], m));
+    routes({
+      "/v0/slug/mf-won": two({ isResolved: true, resolution: "a1" }),
+      "/v0/slug/mf-other": two({ isResolved: true, resolution: "a2" }),
+      "/v0/slug/mf-void": two({ isResolved: true, resolution: "CANCEL" }),
+      "/v0/slug/mf-open": two(),
+    });
+    const observed: Record<string, number | number[]> = {};
+    const h = { ...host(app), recordObserved: (p: string, v: number | number[]) => { observed[p] = v; }, saveState: async () => {}, notifyChanged: () => {} } as never;
+    const r = await run(checkAllResolutions(h));
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(r.resolved.map((x) => [x.path, x.result]), [["F/mf-won.md", "A"], ["F/mf-other.md", "Other"], ["F/mf-void.md", "void"]]);
+    assert.equal(app.fm("F/mf-won.md").resolution_source, "manifold");
+    closeAll(observed["F/mf-open.md"] as number[], [0.25, 0.75]);
   });
 });
 

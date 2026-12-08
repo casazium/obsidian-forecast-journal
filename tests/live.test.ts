@@ -4,14 +4,14 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { checkMarket, checkResolution, lookup, lookupDateRange, lookupEvent, lookupRange } from "../src/journal/markets";
+import { checkEvent, checkMarket, checkResolution, lookup, lookupDateRange, lookupEvent, lookupRange } from "../src/journal/markets";
 import { dateResolution, dateMarketEnded } from "../src/journal/date-markets";
 import { isoOf } from "../src/journal/dates";
 import { liveEdges, marketCdf, marketQuantile, rangeResolution } from "../src/journal/numeric-markets";
-import { eventProblem, eventResolution } from "../src/journal/events";
+import { defaultPicks, eventOptions, eventProblem, eventResolution, marketProbs } from "../src/journal/events";
 import { eventLinkProblem, mappingChoices, mappingProblem, marketProblem, suggestMapping } from "../src/journal/link";
 import { detectKind } from "../src/detect";
-import { gammaEventQuote, kalshiEventQuote, shownAnswers } from "../src/event-quote";
+import { gammaEventQuote, kalshiEventQuote, manifoldEventQuote, shownAnswers } from "../src/event-quote";
 import { fetchDescription, fetchDetail, fetchQuestion, marketBefore } from "../src/journal/practice";
 import { linkCheck, readCdf, readForLink } from "../src/journal/link-numeric";
 import { numericFromFrontmatter } from "../src/journal/numeric-note";
@@ -104,11 +104,56 @@ describe("live market APIs", { timeout: 120_000 }, () => {
     }
     const mc = (await fetch(`${MF}/search-markets?term=&filter=open&contractType=MULTIPLE_CHOICE&limit=1`).then((r) => r.json()))[0];
     if (mc) {
-      try { await lookup({ provider: "manifold", id: mc.slug }, KB); eq("manifold multiple choice rejected", false, true); }
-      catch (e) { eq("manifold multiple choice rejected", /only yes\/no/.test((e as Error).message), true); }
+      try { await lookup({ provider: "manifold", id: mc.slug }, KB); eq("manifold multiple choice refused for yes/no", false, true); }
+      catch (e) { eq("manifold multiple choice refused for yes/no", /set Kind to Multiple choice/.test((e as Error).message), true); }
     }
     try { await lookup({ provider: "manifold", id: "definitely-not-a-real-question-xyz" }, KB); eq("nonexistent manifold rejected", false, true); }
     catch (e) { eq("nonexistent manifold rejected", /not found/.test((e as Error).message), true); }
+  });
+  it("Manifold multiple choice questions behind multiple-choice forecasts and event cards", async () => {
+    console.log("— live: Manifold multiple choice");
+    const MF = "https://api.manifold.markets/v0";
+    const list = async (filter: string) => (await fetch(`${MF}/search-markets?term=&filter=${filter}&contractType=MULTIPLE_CHOICE&sort=most-popular&limit=40`).then((r) => r.json())) as any[];
+    const full = async (slug: string) => fetch(`${MF}/slug/${slug}`).then((r) => r.json()) as Promise<any>;
+    // An open question whose answers add up to 100%: exclusive, priced, its probabilities summing to 1.
+    let open: any;
+    for (const m of await list("open")) { const q = await full(m.slug); if (q.shouldAnswersSumToOne && q.answers?.length >= 3) { open = q; break; } }
+    if (open) {
+      const e = await lookupEvent({ provider: "manifold", id: open.slug }, KB);
+      console.log("  ", open.slug, e.answers.length, "answers");
+      eq("manifold exclusive", e.exclusive, true);
+      eq("manifold can back a forecast", eventProblem(e), undefined);
+      eq("manifold answers all open and priced", e.answers.filter((a) => a.state !== "open" || a.p === undefined).map((a) => a.id), []);
+      const picks = defaultPicks(e).slice(0, 2);
+      const opts = eventOptions(e, picks);
+      eq("manifold options", typeof opts === "object" && opts.options.length, 3);
+      const ms = marketProbs(e, [...picks, ""])!;
+      eq("manifold market probs sum to 1", Math.round(ms.reduce((a, b) => a + b, 0) * 1e6) / 1e6, 1);
+      const c = await checkEvent({ provider: "manifold", id: open.slug }, [...picks, ""], KB);
+      eq("manifold checkEvent open", [c.resolution, c.ps?.length], [null, 3]);
+      eq("manifold card", manifoldEventQuote(open, Date.now())?.event.answers.length, e.answers.length);
+      eq("manifold block is an event", (await detectKind({ provider: "manifold", id: open.slug }, KB)).kind, "event");
+    } else console.log("   (no open question whose answers add up to 100%; skipped)");
+    // An open question whose answers don't: refused, several can win.
+    let indep: any;
+    for (const m of await list("open")) { const q = await full(m.slug); if (q.shouldAnswersSumToOne === false) { indep = q; break; } }
+    if (indep) eq("manifold independent refused", /More than one answer/.test(eventProblem(await lookupEvent({ provider: "manifold", id: indep.slug }, KB)) ?? ""), true);
+    // Resolved ones: to an answer (that answer wins), or cancelled / split (void).
+    const resolved = await list("resolved");
+    const toAnswer = resolved.find((m) => m.resolution && !["MKT", "CANCEL", "CHOOSE_MULTIPLE"].includes(m.resolution));
+    if (toAnswer) {
+      const q = await full(toAnswer.slug);
+      const e = await lookupEvent({ provider: "manifold", id: q.slug }, KB);
+      eq("manifold resolved winner", e.answers.filter((a) => a.state === "yes").map((a) => a.id), [q.resolution]);
+      const winner = q.resolution as string;
+      eq("manifold resolved: picked winner wins", eventResolution(e, [winner, ""]), { winner: 0 });
+      eq("manifold resolved: unpicked winner is Other", eventResolution(e, [e.answers.find((a) => a.id !== winner)!.id, ""]), { winner: 1 });
+    } else console.log("   (no question resolved to one answer in the sample; skipped)");
+    const split = resolved.find((m) => m.resolution === "CHOOSE_MULTIPLE" || m.resolution === "CANCEL");
+    if (split) {
+      const full2 = await full(split.slug);
+      if (full2.shouldAnswersSumToOne) eq(`manifold ${split.resolution} is void`, eventResolution(await lookupEvent({ provider: "manifold", id: split.slug }, KB), [full2.answers[0].id, ""]), { result: "void" });
+    }
   });
   it("events behind multiple-choice forecasts: answers, prices, placeholders, settlement", async () => {
     console.log("— live: events");

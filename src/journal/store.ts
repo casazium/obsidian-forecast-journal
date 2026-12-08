@@ -157,7 +157,7 @@ async function createMulti(app: App, folder: string, d: NewForecast): Promise<TF
   const options = d.options!.map((o) => o.trim());
   const probs = roundProbs(options, d.probs ?? []);
   const linked = !!d.market && !!d.optionMarkets;
-  if (linked && (d.market!.provider === "manifold" || !parseOptionMarkets(d.optionMarkets, options.length))) {
+  if (linked && !parseOptionMarkets(d.optionMarkets, options.length)) {
     throw new Error("Each option needs its market (and only Other may have none).");
   }
   const ms = linked ? checkMarketProbs(options.length, d.marketProbs) : undefined;
@@ -496,7 +496,6 @@ export async function linkForecast(app: App, file: TFile, d: LinkData, now = Dat
 
 async function linkMulti(app: App, file: TFile, f: Forecast, d: LinkData, now: number): Promise<void> {
   const n = f.options!.length;
-  if (d.market.provider === "manifold") throw new Error("Only Kalshi and Polymarket events can be linked to a multiple-choice forecast.");
   const ids = d.optionMarkets ? parseOptionMarkets(d.optionMarkets, n) : undefined;
   if (!ids) throw new Error("Each option needs its answer (and only Other may have none).");
   const ms = checkMarketProbs(n, d.marketProbs);

@@ -1,8 +1,9 @@
-import { GammaEvent, GammaMarket, KalshiEventResponse, KalshiMarket, parseList, toNum } from "./api";
+import { GammaEvent, GammaMarket, KalshiEventResponse, KalshiMarket, ManifoldMarket, parseList, toNum } from "./api";
+import { isManifoldMulti, manifoldAnswers } from "./manifold-multi";
 import { priceOf } from "./types";
 
 /**
- * Live event cards (```market``` blocks given a Kalshi event or Polymarket event): the answers, their
+ * Live event cards (```market``` blocks given a Kalshi event, Polymarket event or Manifold multiple choice question): the answers, their
  * prices, order, movement and footer text. Pure, so the feeds and the card share tested logic.
  */
 
@@ -244,4 +245,25 @@ export function gammaEventQuote(e: GammaEvent | null | undefined): { title: stri
   const ordered = answers.length > 0 && answers.every((a) => NUMERIC_NAME.test(a.name));
   if (!ordered) for (const a of answers) delete a.order;
   return { title: e.title ?? e.slug, url: `https://polymarket.com/event/${e.slug}`, event: { exclusive: e.negRisk === true, answers, ordered } };
+}
+
+/**
+ * A Manifold multiple choice question as an event card's answers (all live: it's polled). Manifold is an
+ * automated market maker, so each answer has one probability and no book. Past its close time and not yet
+ * resolved, the answers are awaiting a result. Undefined for anything that isn't a multiple choice question.
+ */
+export function manifoldEventQuote(m: ManifoldMarket | null | undefined, now: number): { title: string; url?: string; event: EventQuote } | undefined {
+  if (!m?.slug || !isManifoldMulti(m)) return undefined;
+  const closed = !m.isResolved && typeof m.closeTime === "number" && m.closeTime <= now;
+  const answers: AnswerQuote[] = manifoldAnswers(m).map((a, i) => ({
+    id: a.id,
+    name: a.name,
+    state: a.state === "open" && closed ? "closed" : a.state,
+    ...(a.state === "open" && a.p !== undefined ? { listed: a.p } : {}),
+    live: true,
+    order: a.index ?? i,
+  }));
+  const ordered = answers.length > 0 && answers.every((a) => NUMERIC_NAME.test(a.name));
+  if (!ordered) for (const a of answers) delete a.order;
+  return { title: m.question ?? m.slug, ...(m.url ? { url: m.url } : {}), event: { exclusive: m.shouldAnswersSumToOne === true, answers, ordered } };
 }

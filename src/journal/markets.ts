@@ -2,6 +2,7 @@ import { requestUrl } from "obsidian";
 import { ClobMidpoint, GammaEvent, GammaMarket, KalshiEventResponse, KalshiMarket, KalshiMarketResponse, MANIFOLD, ManifoldMarket, parseList, toNum } from "../api";
 import { MarketSpec, PROVIDER_NAME, priceOf } from "../types";
 import { fmtPct } from "./schema";
+import { isManifoldMulti, manifoldAnswers } from "../manifold-multi";
 import { AnswerState, EventAnswer, EventResolution, MarketEvent, eventResolution, marketProbs } from "./events";
 import { RangeMarket, RangeSource, guessStep, kalshiInterval, polymarketIntervals, unitOf } from "./numeric-markets";
 import { DateMarketIn, dateSource, deadlineProblem, flipUntil, kalshiDeadline, polymarketDateTitle, polymarketDeadline, untilTitle } from "./date-markets";
@@ -186,7 +187,8 @@ function outcomeIndex(outcomes: string[], outcome?: string): number {
 
 // ---------- Manifold ----------
 
-async function manifoldMarket(slug: string): Promise<ManifoldMarket> {
+/** A Manifold question by slug, of any kind. */
+async function manifoldRaw(slug: string): Promise<ManifoldMarket & { slug: string }> {
   let m: ManifoldMarket | null;
   try {
     m = await getJson<ManifoldMarket | null>(`${MANIFOLD}/slug/${encodeURIComponent(slug)}`);
@@ -195,9 +197,18 @@ async function manifoldMarket(slug: string): Promise<ManifoldMarket> {
     throw e;
   }
   if (!m?.slug) throw new Error("Unexpected Manifold response");
-  if (m.outcomeType !== "BINARY") {
-    throw new Error(`That's a ${(m.outcomeType ?? "non-binary").toLowerCase().replace(/_/g, " ")} question; only yes/no Manifold questions can be linked`);
+  return m as ManifoldMarket & { slug: string };
+}
+
+const kindName = (m: ManifoldMarket) => (m.outcomeType ?? "non-binary").toLowerCase().replace(/_/g, " ");
+
+/** A yes/no Manifold question. */
+async function manifoldMarket(slug: string): Promise<ManifoldMarket> {
+  const m = await manifoldRaw(slug);
+  if (m.outcomeType === "MULTIPLE_CHOICE") {
+    throw new Error("That's a multiple choice question; set Kind to Multiple choice to forecast it, or link it to a multiple-choice forecast.");
   }
+  if (m.outcomeType !== "BINARY") throw new Error(`That's a ${kindName(m)} question; only yes/no and multiple choice Manifold questions can be linked`);
   return m;
 }
 
@@ -313,9 +324,28 @@ async function polymarketEvent(slug: string): Promise<MarketEvent> {
   };
 }
 
+/** A Manifold multiple-choice question as an event: one answer per option it offers. */
+async function manifoldEvent(slug: string): Promise<MarketEvent> {
+  const m = await manifoldRaw(slug);
+  if (!isManifoldMulti(m)) {
+    throw new Error(m.outcomeType === "BINARY"
+      ? "That's a yes/no Manifold question; set Kind to Yes/no to forecast it."
+      : `That's a ${kindName(m)} question; only multiple choice Manifold questions can back a multiple-choice forecast.`);
+  }
+  const answers: EventAnswer[] = manifoldAnswers(m).map(({ id, name, p, state }) => ({ id, name, state, ...(p !== undefined ? { p } : {}) }));
+  return {
+    spec: { provider: "manifold", id: m.slug },
+    title: m.question ?? m.slug,
+    exclusive: m.shouldAnswersSumToOne === true,
+    answers,
+    endDate: typeof m.closeTime === "number" ? day(new Date(m.closeTime).toISOString()) : undefined,
+    url: m.url,
+  };
+}
+
 /** Reads a market event (for a multiple-choice forecast): its answers, their prices and states. */
 export async function lookupEvent(spec: MarketSpec, kalshiBase: string): Promise<MarketEvent> {
-  if (spec.provider === "manifold") throw new Error("Manifold questions can't be linked to a multiple-choice forecast; only Kalshi and Polymarket events can.");
+  if (spec.provider === "manifold") return manifoldEvent(spec.id);
   return spec.provider === "kalshi" ? kalshiEvent(kalshiBase, spec.id) : polymarketEvent(spec.id);
 }
 

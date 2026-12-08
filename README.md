@@ -31,8 +31,8 @@ Requires Obsidian 1.8.7 or later. Desktop and mobile.
 - **Odds** work wherever you type a probability (New forecast, Update, inline): `3:1` or
   `3 to 1` (75%), `1:3` or `3:1 against` (25%), `1 in 4` (25%), or a moneyline `+150` (40%) / `-200` (67%). The
   percentage it works out to shows next to the box. Notes always store a plain probability.
-- **Manifold** questions work like the other markets: yes/no questions only (multiple-choice and numeric
-  ones are refused). Manifold trades play money, so its prices are a looser benchmark than Kalshi's or
+- **Manifold** questions work like the other markets: yes/no questions, and multiple choice ones for
+  multiple-choice forecasts (see below); numeric ones are refused. Manifold trades play money, so its prices are a looser benchmark than Kalshi's or
   Polymarket's, but it covers far more questions. A question its creator cancels, or resolves to a
   percentage rather than YES or NO, resolves your forecast as void.
 - **Blind mode** (setting, off by default): New forecast doesn't show the market price until you've saved
@@ -68,7 +68,7 @@ choice* in **New forecast**: name 2 to 8 options and give each a probability (th
 option that happened (or Void). They aren't available as inline `fc` forecasts.
 
 **Linking a market event.** A Kalshi event or Polymarket event with one market per answer ("Who will be the
-next Pope?") can back a multiple-choice forecast: paste its ticker, slug or page link in the market field
+next Pope?"), or a Manifold multiple choice question, can back a multiple-choice forecast: paste its ticker, slug or page link in the market field
 and press *Look up*. You get a checklist of the answers still trading, the most likely ticked (up to 7);
 the answers you pick become options, and **Other** is added for everything you left out (and "none of
 them"). In blind mode the checklist is alphabetical, nothing is ticked and prices are hidden until you save.
@@ -82,8 +82,11 @@ them"). In blind mode the checklist is alphabetical, nothing is ticked and price
 - The market gets its own multiple-choice Brier and log score, so these count in *You vs the market*. The
   chart draws the market as a dashed line per option; the dashboard's open list shows the market for your
   most likely option.
-- Refused: events where more than one answer can win, events with fewer than two answers trading, and
-  Manifold. A multiple-choice forecast made without an event can be linked to one later (see
+- **Manifold** multiple choice questions qualify when their answers add up to 100% (only one can win). Each
+  answer's probability is the market's; `option_markets` holds the answers' ids. The question resolving to an
+  answer settles it as above; cancelled, split between several answers or resolved to probabilities, it's void.
+- Refused: events where more than one answer can win (and Manifold questions whose answers don't add up to
+  100%), and events with fewer than two answers trading. A multiple-choice forecast made without an event can be linked to one later (see
   [Linking a forecast later](#linking-a-forecast-later)). To watch the whole event live, put it in a
   ```` ```market ```` block.
 
@@ -318,14 +321,15 @@ https://polymarket.com/event/next-french-presidential-election
 ```
 ````
 - **A market** shows its price, bid / ask / last, and a sparkline of this session's moves.
-- **An event** with several markets (Kalshi event, Polymarket event) shows its answers, most likely first,
+- **An event** with several markets (Kalshi event, Polymarket event), or a Manifold multiple choice question,
+  shows its answers, most likely first,
   each with a bar, its price and ▲/▼ for how far it has moved since the card started. Ranges ("1.1% to
   1.5%", "20–39 tweets") keep their own order. The top 8 show (16 for ranges), with *Show all*. A line under
   the title says what the listed answers add up to (over 100% is the market's margin), or that several can
   win. Answers stop being listed once they settle; when all have, the card says who won.
 - The price shown is the mid of bid and ask when the spread is 10 points or less, else the last trade, else
   the mid of a wide spread (a market that never traded doesn't read 0%). Journal entries use the same rule.
-- Kalshi events are polled with one request for all answers, on the Kalshi poll setting. Polymarket answers
+- Kalshi events and Manifold questions are polled with one request for all answers, on the poll setting. Polymarket answers
   stream live, up to 40 per card; the rest are dimmed and update from Polymarket's copy of the event every
   5 minutes, which is also when answers that settled drop out (allow up to 10 minutes: Polymarket caches it).
 - An event with a single market shows as that market. A block is looked up once it's first on screen, and
@@ -572,7 +576,8 @@ harder than Brier, and is shown against the market's when both were scored.
   `clob.polymarket.com/midpoint` (current price at forecast time), and the public WebSocket
   `wss://ws-subscriptions-clob.polymarket.com/ws/market` for live embeds.
 - **Manifold**: `GET api.manifold.markets/v0/slug/{slug}` (public REST) for lookup, resolution and live
-  embeds, which poll on the same interval as Kalshi. Practice mode, only when you use it:
+  embeds, which poll on the same interval as Kalshi; for a multiple choice question it also carries every
+  answer's probability, so one read covers the whole question (and tells a block it's a question of answers). Practice mode, only when you use it:
   `search-markets` (popular resolved questions, with `topicSlug` when you choose a topic),
   `bets?contractId=…&beforeTime=…&limit=1` (the price a week before close) and `market/{id}` (the
   description and the question's topics).
@@ -616,7 +621,8 @@ harder than Brier, and is shown against the market's when both were scored.
   `resolver.ts`, `dashboard.ts`.
 - `src/`: live market layer: `hub.ts` (one feed per market or event, paused when off screen), `detect.ts`
   (is a block a market or an event?), `event-quote.ts` (event cards: answers, order, moves, totals),
-  `event-feeds.ts` (Kalshi and Polymarket event feeds), `polymarket.ts`,
+  `event-feeds.ts` (Kalshi, Polymarket and Manifold event feeds), `manifold-multi.ts` (a Manifold multiple choice
+  question's answers: states, probabilities), `polymarket.ts`,
   `kalshi.ts`, `manifold.ts`, `feed.ts`, `poll-feed.ts` (shared polling and backoff), `embed.ts`; `api.ts` (types for the market API responses).
 
 ## Development

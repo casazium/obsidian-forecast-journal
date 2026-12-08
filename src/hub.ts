@@ -1,5 +1,5 @@
 import { detectKind } from "./detect";
-import { KalshiEventFeed, PolymarketEventFeed } from "./event-feeds";
+import { KalshiEventFeed, ManifoldEventFeed, PolymarketEventFeed } from "./event-feeds";
 import { Feed } from "./feed";
 import { KalshiFeed, KalshiOptions } from "./kalshi";
 import { ManifoldFeed } from "./manifold";
@@ -39,7 +39,7 @@ export class MarketHub {
     if (!e) {
       const event = spec.kind === "event";
       const feed = spec.provider === "kalshi" ? (event ? new KalshiEventFeed(spec.id, this.kalshi) : new KalshiFeed(spec.id, this.kalshi))
-        : spec.provider === "manifold" ? new ManifoldFeed(spec.id, this.kalshi.pollSeconds)
+        : spec.provider === "manifold" ? (event ? new ManifoldEventFeed(spec.id, this.kalshi.pollSeconds) : new ManifoldFeed(spec.id, this.kalshi.pollSeconds))
         : event ? new PolymarketEventFeed(spec.id, this.socket)
         : new PolymarketFeed(spec.id, spec.outcome, this.socket);
       e = { feed, visible: new Set(), subs: 0, disposeTimer: null };

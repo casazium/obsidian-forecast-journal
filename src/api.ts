@@ -117,13 +117,34 @@ export interface ManifoldMarket {
   slug?: string;
   question?: string;
   url?: string;
-  /** BINARY for yes/no; others (MULTIPLE_CHOICE, PSEUDO_NUMERIC, …) aren't supported. */
+  /** BINARY for yes/no, MULTIPLE_CHOICE for one answer of several; others (PSEUDO_NUMERIC, …) aren't supported. */
   outcomeType?: string;
+  /** Multiple choice: only one answer can win (otherwise each answer is its own yes/no question). */
+  shouldAnswersSumToOne?: boolean;
+  /** Multiple choice: the answers. */
+  answers?: ManifoldAnswer[];
   /** Current probability of YES (binary markets). */
   probability?: number;
   isResolved?: boolean;
-  /** YES, NO, MKT (resolved to a probability) or CANCEL. */
+  /**
+   * YES, NO, MKT (resolved to a probability) or CANCEL; for multiple choice, the winning answer's id,
+   * CHOOSE_MULTIPLE (split between answers), MKT or CANCEL.
+   */
   resolution?: string | null;
   /** ms epoch. */
   closeTime?: number;
+}
+
+/** One answer of a Manifold multiple-choice question (only the fields used). */
+export interface ManifoldAnswer {
+  id?: string;
+  text?: string;
+  /** Its probability now (0..1). */
+  probability?: number;
+  /** The catch-all answer Manifold adds for "none of the above". */
+  isOther?: boolean;
+  /** Its place in the question's own order. */
+  index?: number;
+  /** Set when this answer was resolved on its own: YES, NO, MKT or CANCEL. */
+  resolution?: string | null;
 }

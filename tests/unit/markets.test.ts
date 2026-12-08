@@ -455,13 +455,19 @@ describe("Manifold", () => {
     }
   });
 
-  for (const [type, words] of [["MULTIPLE_CHOICE", "multiple choice"], ["PSEUDO_NUMERIC", "pseudo numeric"], [undefined, "non-binary"]] as const) {
+  for (const [type, words] of [["PSEUDO_NUMERIC", "pseudo numeric"], [undefined, "non-binary"]] as const) {
     it(`refuses a ${String(type)} question`, async () => {
       routes({ "/v0/slug/": ok(manifold({ outcomeType: type })) });
-      await assert.rejects(lookup(M, KB), new RegExp(`That's a ${words} question; only yes/no`));
-      await assert.rejects(checkResolution(M, KB), /only yes\/no/);
+      await assert.rejects(lookup(M, KB), new RegExp(`That's a ${words} question; only yes/no and multiple choice Manifold questions can be linked`));
+      await assert.rejects(checkResolution(M, KB), /only yes\/no and multiple choice/);
+      await assert.rejects(checkMarket(M, KB), /only yes\/no and multiple choice/);
     });
   }
+  it("points a multiple choice question at the multiple-choice kind, for a yes/no forecast", async () => {
+    routes({ "/v0/slug/": ok(manifold({ outcomeType: "MULTIPLE_CHOICE" })) });
+    await assert.rejects(lookup(M, KB), /That's a multiple choice question; set Kind to Multiple choice/);
+    await assert.rejects(checkResolution(M, KB), /set Kind to Multiple choice/);
+  });
 
   it("says which question wasn't found", async () => {
     routes({});

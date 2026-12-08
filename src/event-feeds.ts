@@ -1,6 +1,6 @@
 import { requestUrl } from "obsidian";
-import { GammaEvent, KalshiEventResponse } from "./api";
-import { applyStream, gammaEventQuote, kalshiEventQuote, mergeEvent, rerank, settledSummary, streamTokens } from "./event-quote";
+import { GammaEvent, KalshiEventResponse, MANIFOLD, ManifoldMarket } from "./api";
+import { applyStream, gammaEventQuote, kalshiEventQuote, manifoldEventQuote, mergeEvent, rerank, settledSummary, streamTokens } from "./event-quote";
 import { Feed } from "./feed";
 import { KalshiOptions } from "./kalshi";
 import { PolymarketSocket, TokenSink } from "./polymarket";
@@ -27,6 +27,26 @@ export class KalshiEventFeed extends PollFeed {
     if (!r) throw new Error("Unexpected Kalshi response");
     const event = mergeEvent(this.quote.event, r.event, Date.now());
     return { title: r.title, event, status: settledSummary(event) ? "stale" : "live", error: undefined };
+  }
+}
+
+/** A Manifold multiple choice question: one read returns every answer's probability, polled like a single question. */
+export class ManifoldEventFeed extends PollFeed {
+  constructor(private slug: string, pollSeconds: () => number) {
+    super(pollSeconds);
+  }
+
+  protected async poll(): Promise<Partial<Quote>> {
+    const res = await requestUrl({ url: `${MANIFOLD}/slug/${encodeURIComponent(this.slug)}`, throw: false });
+    if (res.status === 404) throw new FatalFeedError(`Manifold question ${this.slug} not found`);
+    if (res.status === 429) throw new Error("Manifold rate limit (429), backing off");
+    if (res.status >= 400) throw new Error(`Manifold HTTP ${res.status}`);
+    const m = res.json as ManifoldMarket | null;
+    if (m?.slug && m.outcomeType !== "MULTIPLE_CHOICE") throw new FatalFeedError("This Manifold question is no longer multiple choice");
+    const r = manifoldEventQuote(m, Date.now());
+    if (!r) throw new Error("Unexpected Manifold response");
+    const event = mergeEvent(this.quote.event, r.event, Date.now());
+    return { title: r.title, url: r.url, event, status: settledSummary(event) ? "stale" : "live", error: undefined };
   }
 }
 

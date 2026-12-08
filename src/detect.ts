@@ -1,5 +1,5 @@
 import { requestUrl } from "obsidian";
-import { GammaEvent, GammaMarket, KalshiEventResponse } from "./api";
+import { GammaEvent, GammaMarket, KalshiEventResponse, MANIFOLD, ManifoldMarket } from "./api";
 import { MarketSpec } from "./types";
 
 const GAMMA = "https://gamma-api.polymarket.com";
@@ -15,12 +15,18 @@ async function read<T>(url: string, site: string): Promise<T | null> {
 
 /**
  * What a ```market``` block names: a single market (the spec as given), a one-market event (the spec of
- * that market), or an event with several markets (`kind: "event"`). The market is tried first, since
+ * that market), or an event with several markets (`kind: "event"`). A Manifold multiple choice question is
+ * an event too. The market is tried first, since
  * that's what most blocks are. Anything neither site knows comes back as given, for the market card to
  * report "not found". Rate limits and server or network errors throw, so the caller can try again later.
  */
 export async function detectKind(spec: MarketSpec, kalshiBase: string): Promise<MarketSpec> {
-  if (spec.kind === "event" || spec.provider === "manifold") return spec;
+  if (spec.kind === "event") return spec;
+  if (spec.provider === "manifold") {
+    // A multiple choice question shows as an event card of its answers; anything else as a question.
+    const m = await read<ManifoldMarket>(`${MANIFOLD}/slug/${encodeURIComponent(spec.id)}`, "Manifold");
+    return m?.outcomeType === "MULTIPLE_CHOICE" && m.slug ? { provider: "manifold", id: m.slug, kind: "event" } : spec;
+  }
   if (spec.provider === "kalshi") {
     const b = kalshiBase.replace(/\/$/, "");
     const id = encodeURIComponent(spec.id);

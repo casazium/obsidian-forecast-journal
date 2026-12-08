@@ -309,7 +309,7 @@ function multiFromFrontmatter(path: string, basename: string, fm: Record<string,
   const updated = str(fm.updated);
   // A market only counts with a market per option; then the market's probabilities are read too.
   const event = parseMarketField(fm.market, undefined);
-  const optionMarkets = event && event.provider !== "manifold" ? parseOptionMarkets(fm.option_markets, options.length) : undefined;
+  const optionMarkets = event ? parseOptionMarkets(fm.option_markets, options.length) : undefined;
   const linked = !!optionMarkets;
   const marketProbs = linked ? parseProbs(fm.market_p, options.length) : undefined;
   const marketProbsInitial = linked ? parseProbs(fm.market_p_initial, options.length) : undefined;

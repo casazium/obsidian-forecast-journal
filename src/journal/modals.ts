@@ -111,7 +111,7 @@ export class NewForecastModal extends Modal {
     // Yes/no settings are hidden for multiple choice and the options editor shown instead.
     const binaryEls: HTMLElement[] = [];
     let multiEl!: HTMLElement;
-    new Setting(contentEl).setName("Kind").setDesc("Multiple choice: one answer out of several. Number: your range for a value. Date: when something will happen. Link any of them to a Kalshi or Polymarket event to be scored against the market.")
+    new Setting(contentEl).setName("Kind").setDesc("Multiple choice: one answer out of several. Number: your range for a value. Date: when something will happen. Link any of them to a market event to be scored against the market.")
       .addDropdown((d) => d.addOption("binary", "Yes / no").addOption("multi", "Multiple choice").addOption("number", "Number").addOption("date", "Date").setValue("binary").onChange((v) => {
         if (v === "number" || v === "date") {
           // Its own window: carry over what's been typed.
@@ -135,7 +135,7 @@ export class NewForecastModal extends Modal {
     const marketSetting = new Setting(contentEl)
       .setClass("fj-stack")
       .setName("Market (optional)")
-      .setDesc("kalshi:TICKER, polymarket:slug, manifold:slug, or a kalshi.com, polymarket.com or manifold.markets link. Its price is saved next to yours so you can be scored against it. For multiple choice, a Kalshi or Polymarket event.")
+      .setDesc("kalshi:TICKER, polymarket:slug, manifold:slug, or a kalshi.com, polymarket.com or manifold.markets link. Its price is saved next to yours so you can be scored against it. For multiple choice, a Kalshi or Polymarket event or a Manifold multiple choice question.")
       .addText((t) => {
         t.setPlaceholder("polymarket:will-…").setValue(this.marketInput).onChange((v) => {
           this.marketInput = v; this.info = null; this.outcome = undefined;

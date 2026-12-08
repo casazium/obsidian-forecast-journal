@@ -64,7 +64,7 @@ export class LinkForecastModal extends Modal {
 
     new Setting(contentEl).setClass("fj-stack").setName(this.multi ? "Event" : "Market")
       .setDesc(this.multi
-        ? "A Kalshi or Polymarket event where only one answer can win: kalshi:EVENT, polymarket:slug, or its page link."
+        ? "A Kalshi or Polymarket event, or a Manifold multiple choice question, where only one answer can win: kalshi:EVENT, polymarket:slug, manifold:slug, or its page link."
         : "kalshi:TICKER, polymarket:slug, manifold:slug, or a kalshi.com, polymarket.com or manifold.markets link.")
       .addText((t) => {
         t.setPlaceholder(this.multi ? "kalshi:KX…" : "polymarket:will-…").onChange((v) => {
