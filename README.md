@@ -474,12 +474,19 @@ startup a notice summarises the list; click it to open the dashboard. All thresh
 
   Probabilities are fractions (0.35). Text that a spreadsheet would run as a formula (starting with
   `=`, `+`, `-` or `@`) gets a leading `'`.
-- **Import forecasts from Fatebook or PredictionBook** turns each yes/no question in an export file into
+- **Import forecasts from Fatebook or PredictionBook** turns each question in an export file into
   a forecast note (no market, so it counts in your Brier and calibration but not in "you vs the market"):
   - **Fatebook**: the CSV from *Export all your predictions* in Fatebook's menu. It holds everyone's
     forecasts on questions you can see, so pick which forecaster you are. Every forecast you made
     becomes a history entry; AMBIGUOUS becomes void; the first tag becomes the topic and the question's
-    notes its reasoning. Multiple-choice questions aren't imported yet. Times are read as UTC.
+    notes its reasoning. Times are read as UTC.
+    Multiple-choice questions come in too. The export doesn't say whether only one answer can win, so it's
+    read from your forecasts: if they add up to 100% or less and no more than one option resolved YES,
+    the question becomes one multiple-choice forecast over the options you forecast, plus Other for
+    whatever they leave (Fatebook adds an Other answer to these). Otherwise each option becomes its own
+    yes/no forecast ("Question: Option"). Fatebook exports "Other won" and "ambiguous" the same way, with
+    every option NO. Such a question counts as Other winning if it has a Brier score in the export, and
+    as void if it doesn't. A question with more than 8 options, Other included, is left out.
   - **PredictionBook** (retired in 2024; if you moved to Fatebook, use Fatebook's export instead): JSON
     saved from its API (`/api/my_predictions`), with every confidence you gave, or `mine.csv`, which only
     has each prediction's average confidence, so it comes in as a single forecast. Withdrawn predictions

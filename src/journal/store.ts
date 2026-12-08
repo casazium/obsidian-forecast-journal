@@ -402,23 +402,32 @@ export async function importForecasts(app: App, folder: string, items: ImportedF
     have.add(id);
     const first = f.history[0], last = f.history[f.history.length - 1];
     const resolvedAt = f.status !== "open" ? f.resolvedAt ?? last.t : undefined;
+    // Multiple choice: one probability per option at every point, rounded to still add up to 100%.
+    const multi = f.options && f.history.every((h) => h.ps?.length === f.options!.length) ? f.options : undefined;
+    const ps = (h: HistoryPoint) => roundToOne(h.ps!);
+    const winner = multi && f.status === "resolved" && f.winner !== undefined ? multi[f.winner] : undefined;
     const fm: Record<string, unknown> = {
       type: "forecast",
       question: f.question,
-      forecast: round(last.p),
-      forecast_initial: round(first.p),
+      ...(multi ? { options: multi } : {}),
+      forecast: multi ? ps(last) : round(last.p),
+      forecast_initial: multi ? ps(first) : round(first.p),
       created: stamp(first.t).slice(0, 10),
       updated: stamp(last.t),
       ...(f.resolves ? { resolves: f.resolves } : {}),
       ...(f.topic ? { topic: f.topic } : {}),
       status: f.status,
-      ...(f.result ? { result: f.result } : {}),
+      ...(multi ? (winner !== undefined ? { result: winner } : {}) : f.result ? { result: f.result } : {}),
       ...(resolvedAt !== undefined ? { resolved: stamp(resolvedAt).slice(0, 10), resolved_at: stamp(resolvedAt), resolution_source: f.source } : {}),
       imported_from: SOURCE_NAME[f.source],
       import_id: id,
-      history: f.history.map((h) => formatPoint({ t: h.t, p: round(h.p) })),
+      history: f.history.map((h) => {
+        if (!multi) return formatPoint({ t: h.t, p: round(h.p) });
+        const r = ps(h);
+        return formatPoint({ t: h.t, p: Math.max(...r), ps: r });
+      }),
     };
-    const outcome = f.status === "void" ? "void" : f.result ? `resolved ${f.result.toUpperCase()}` : "open";
+    const outcome = f.status === "void" ? "void" : winner !== undefined ? `resolved ${winner}` : !multi && f.result ? `resolved ${f.result.toUpperCase()}` : "open";
     const body = [
       "```forecast-chart", "```", "",
       "## Reasoning",

@@ -612,7 +612,7 @@ export class ImportModal extends Modal {
     contentEl.addClass("fj-modal");
     contentEl.createEl("p", {
       cls: "fj-muted",
-      text: "From Fatebook: the CSV from \"Export all your predictions\" in its menu. From PredictionBook: a JSON file saved from its API, or \"mine.csv\". Yes/no questions only; each becomes a forecast note. Importing the same file again skips what's already here.",
+      text: "From Fatebook: the CSV from \"Export all your predictions\" in its menu. From PredictionBook: a JSON file saved from its API, or \"mine.csv\". Yes/no and Fatebook multiple-choice questions; each becomes a forecast note. Importing the same file again skips what's already here.",
     });
     const input = contentEl.createEl("input", { type: "file", attr: { accept: ".csv,.json,text/csv,application/json" } });
     const whoEl = contentEl.createDiv();

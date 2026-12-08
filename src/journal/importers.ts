@@ -1,9 +1,11 @@
 import { csvObjects } from "./csv";
 import { HistoryPoint } from "./history";
+import { MAX_OPTIONS } from "./schema";
 
 /**
  * Importers for forecasts kept elsewhere. Each turns a file's text into ImportedForecasts, which
- * `importForecasts` (store.ts) writes as ordinary forecast notes. Only binary (yes/no) questions come in.
+ * `importForecasts` (store.ts) writes as ordinary forecast notes: yes/no questions, and Fatebook's
+ * multiple-choice questions (see `fatebookMulti`).
  *
  * - Fatebook: the CSV from "Export all your predictions" (one row per forecast, everyone's forecasts on
  *   every question you can see; you pick which forecaster you are).
@@ -18,11 +20,16 @@ export interface ImportedForecast {
   /** Stable id within the source, so importing the same file twice doesn't duplicate notes. */
   id: string;
   question: string;
-  /** Your forecasts, oldest first; never empty. No market prices. */
+  /** Your forecasts, oldest first; never empty. No market prices. Multiple choice: each point has `ps`. */
   history: HistoryPoint[];
+  /** Multiple choice only: the options, in the order of each point's `ps`. */
+  options?: string[];
+  /** Multiple choice only, when resolved: the index of the option that won. */
+  winner?: number;
   /** YYYY-MM-DD */
   resolves?: string;
   status: "open" | "resolved" | "void";
+  /** Yes/no only, when resolved. */
   result?: "yes" | "no";
   /** ms */
   resolvedAt?: number;
@@ -45,7 +52,7 @@ export class ImportError extends Error {}
 const FATEBOOK = {
   title: "question title", option: "multiple choice option", by: "forecast created by", p: "forecast (scale = 0-1)",
   at: "forecast created at", qAt: "question created at", resolveBy: "question resolve by", resolution: "resolution",
-  resolvedAt: "resolved at", notes: "question notes", tags: "question tags",
+  resolvedAt: "resolved at", notes: "question notes", tags: "question tags", brier: "your brier score for this question",
 } as const;
 
 /**
@@ -102,18 +109,28 @@ export function parseFatebook(text: string, who?: string): ImportResult {
   const me = who ?? forecasters[0];
 
   const skipped = new Map<string, number>();
-  const questions = new Map<string, { rows: Record<string, string>[] }>();
+  const questions = new Map<string, { rows: Record<string, string>[]; all: Record<string, string>[] }>();
   for (const r of rows) {
-    if (r[FATEBOOK.option]) { count(skipped, "multiple-choice forecasts (not supported)"); continue; }
-    if (r[FATEBOOK.by] !== me) { count(skipped, "forecasts by other people"); continue; }
     // No question id in the export: title + creation time identifies a question.
     const key = `${r[FATEBOOK.qAt]}|${r[FATEBOOK.title]}`;
-    if (!questions.has(key)) questions.set(key, { rows: [] });
-    questions.get(key)!.rows.push(r);
+    if (!questions.has(key)) questions.set(key, { rows: [], all: [] });
+    const q = questions.get(key)!;
+    // Everyone's rows on a multiple-choice question say how each option resolved, even ones you didn't forecast.
+    if (r[FATEBOOK.option]) q.all.push(r);
+    if (r[FATEBOOK.by] !== me) { count(skipped, "forecasts by other people"); continue; }
+    q.rows.push(r);
   }
 
   const forecasts: ImportedForecast[] = [];
-  for (const [key, { rows: qs }] of questions) {
+  for (const [key, { rows: qs, all }] of questions) {
+    if (!qs.length) continue;
+    if (qs.some((r) => r[FATEBOOK.option])) {
+      if (qs.some((r) => !r[FATEBOOK.option])) { count(skipped, "questions with both yes/no and multiple-choice forecasts"); continue; }
+      const out = fatebookMulti(key, qs, all);
+      if (typeof out === "string") count(skipped, out);
+      else forecasts.push(...out);
+      continue;
+    }
     const first = qs[0];
     const history = dedupeHistory(qs.flatMap((r) => {
       const t = parseUtc(r[FATEBOOK.at]), p = prob(r[FATEBOOK.p]);
@@ -133,6 +150,121 @@ export function parseFatebook(text: string, who?: string): ImportResult {
     });
   }
   return { source: "fatebook", format: "Fatebook CSV", forecasts, skipped: skippedList(skipped), forecasters };
+}
+
+/** How far your option forecasts may add up past 100% and still be one forecast for an exclusive question. */
+const SUM_SLACK = 0.005;
+
+/** The question-level fields every note from a Fatebook question shares: resolve-by, topic and notes. */
+function fatebookCommon(first: Record<string, string>): Pick<ImportedForecast, "resolves" | "topic" | "notes"> {
+  const tags = first[FATEBOOK.tags].split(";").map((s) => s.trim()).filter(Boolean);
+  const resolves = utcDay(first[FATEBOOK.resolveBy]);
+  return {
+    ...(resolves ? { resolves } : {}),
+    ...(tags.length ? { topic: tags[0] } : {}),
+    ...(first[FATEBOOK.notes] ? { notes: first[FATEBOOK.notes] } : {}),
+  };
+}
+
+/**
+ * A Fatebook multiple-choice question, from your rows (`mine`) and everyone's (`all`, which say how each
+ * option resolved). The export has one row per option forecast and doesn't say whether the question is
+ * exclusive (one answer wins) or not, so it's read from the forecasts and resolutions:
+ *
+ * - Not exclusive (more than one option resolved YES, or your forecasts at one moment add up past 100%):
+ *   each option is its own yes/no question, "Title: Option".
+ * - Exclusive: one multiple-choice forecast over the options you forecast, plus Other for whatever's left
+ *   (Fatebook adds an Other answer to every exclusive question). An option resolved YES wins; one you
+ *   didn't forecast counts as Other. Every option resolved NO means Other won, or the question was
+ *   ambiguous: Fatebook writes both the same way, but only a scored question has your Brier score, so
+ *   without one it's void.
+ *
+ * Returns the forecasts, or why the question was left out.
+ */
+function fatebookMulti(key: string, mine: Record<string, string>[], all: Record<string, string>[]): ImportedForecast[] | string {
+  const title = mine[0][FATEBOOK.title] || "(untitled)";
+  const common = fatebookCommon(mine[0]);
+  const opt = (r: Record<string, string>) => r[FATEBOOK.option].trim();
+  const res = (r: Record<string, string>) => r[FATEBOOK.resolution].trim().toUpperCase();
+
+  // Each option's forecasts (oldest first, one per moment), in the order the options first appear.
+  const series = new Map<string, HistoryPoint[]>();
+  for (const r of mine) {
+    const t = parseUtc(r[FATEBOOK.at]), p = prob(r[FATEBOOK.p]);
+    if (!opt(r) || t === undefined || p === undefined) continue;
+    if (!series.has(opt(r))) series.set(opt(r), []);
+    series.get(opt(r))!.push({ t, p });
+  }
+  for (const [o, h] of series) series.set(o, dedupeHistory(h));
+  const options = [...series.keys()];
+  if (!options.length) return "questions with no readable forecast";
+  if (new Set(options.map((o) => o.toLowerCase())).size !== options.length) return "multiple-choice questions with two options of the same name";
+
+  // How each option resolved (any row on it says), and when.
+  const state = new Map<string, { res: string; at?: number }>();
+  for (const r of [...all, ...mine]) {
+    if (!opt(r) || !res(r) || state.has(opt(r).toLowerCase())) continue;
+    state.set(opt(r).toLowerCase(), { res: res(r), at: parseUtc(r[FATEBOOK.resolvedAt]) });
+  }
+  const yes = [...state.entries()].filter(([, s]) => s.res === "YES");
+
+  // Your forecast after each moment you changed it: every option's latest, once each has one.
+  const times = [...new Set([...series.values()].flatMap((h) => h.map((x) => x.t)))].sort((a, b) => a - b);
+  const latest = (o: string, t: number) => series.get(o)!.filter((x) => x.t <= t).pop()?.p;
+  const moments = times.map((t) => ({ t, ps: options.map((o) => latest(o, t)) }))
+    .filter((m): m is { t: number; ps: number[] } => m.ps.every((p) => p !== undefined));
+  const exclusive = yes.length <= 1 && moments.every((m) => m.ps.reduce((a, b) => a + b, 0) <= 1 + SUM_SLACK);
+
+  if (!exclusive) {
+    return options.map((o) => {
+      const s = state.get(o.toLowerCase());
+      const status = s?.res === "YES" || s?.res === "NO" ? "resolved" : s?.res === "AMBIGUOUS" ? "void" : "open";
+      return {
+        source: "fatebook" as const, id: `${key}|${o}`, question: `${title}: ${o}`, history: series.get(o)!, status,
+        ...(status === "resolved" ? { result: s!.res === "YES" ? "yes" as const : "no" as const } : {}),
+        ...(status !== "open" && s?.at !== undefined ? { resolvedAt: s.at } : {}),
+        ...common,
+      };
+    });
+  }
+
+  // Exclusive. Who won: an option of yours, Other (an option you didn't forecast, or every one NO), or nobody yet.
+  const seen = [...state.keys()];
+  const allOptionNames = new Set([...options.map((o) => o.toLowerCase()), ...all.map((r) => opt(r).toLowerCase()).filter(Boolean)]);
+  const everyNo = allOptionNames.size > 0 && [...allOptionNames].every((o) => state.get(o)?.res === "NO");
+  const ambiguous = seen.some((o) => state.get(o)!.res === "AMBIGUOUS");
+  const scored = [...all, ...mine].some((r) => (r[FATEBOOK.brier] ?? "").trim() !== "" && Number.isFinite(Number(r[FATEBOOK.brier])));
+  const winnerName = yes[0]?.[0];
+  type Outcome = { kind: "option"; i: number } | { kind: "other" } | { kind: "void" } | { kind: "open" };
+  const outcome: Outcome = ambiguous ? { kind: "void" }
+    : winnerName !== undefined ? (options.some((o) => o.toLowerCase() === winnerName) ? { kind: "option", i: options.findIndex((o) => o.toLowerCase() === winnerName) } : { kind: "other" })
+    : everyNo ? (scored ? { kind: "other" } : { kind: "void" })
+    : { kind: "open" };
+  const resolvedAt = outcome.kind === "open" ? undefined
+    : (winnerName !== undefined ? state.get(winnerName)?.at : undefined) ?? seen.map((o) => state.get(o)!.at).find((t) => t !== undefined);
+
+  // Other gets what your options leave, and is an option when it ever had any, won, or is needed for two.
+  const otherOf = (ps: number[]) => Math.max(0, 1 - ps.reduce((a, b) => a + b, 0));
+  const withOther = outcome.kind === "other" || options.length < 2 || moments.some((m) => otherOf(m.ps) >= 0.00005);
+  const otherName = ["Other", "Other answer", "Any other answer"].find((n) => !options.some((o) => o.toLowerCase() === n.toLowerCase()))!;
+  const names = withOther ? [...options, otherName] : options;
+  if (names.length > MAX_OPTIONS) return `multiple-choice questions with more than ${MAX_OPTIONS} options`;
+  const history = moments.map(({ t, ps }) => {
+    const full = withOther ? [...ps, otherOf(ps)] : ps;
+    // Never 0: with nothing on your options, Other has it all.
+    const sum = full.reduce((a, b) => a + b, 0);
+    const norm = full.map((p) => p / sum);
+    return { t, p: Math.max(...norm), ps: norm };
+  });
+  if (!history.length) return "questions with no readable forecast";
+  const winner = outcome.kind === "option" ? outcome.i : outcome.kind === "other" ? names.length - 1 : undefined;
+  const status = outcome.kind === "open" ? "open" : outcome.kind === "void" ? "void" : "resolved";
+  return [{
+    source: "fatebook", id: key, question: title, history, options: names, status,
+    ...(winner !== undefined ? { winner } : {}),
+    ...(resolvedAt !== undefined ? { resolvedAt } : {}),
+    ...common,
+  }];
 }
 
 interface PbResponse { confidence?: number | null; created_at?: string; user_id?: number | string }
@@ -214,7 +346,11 @@ export function describeImport(r: ImportResult): string {
   const n = r.forecasts.length;
   const by = (s: ImportedForecast["status"]) => r.forecasts.filter((f) => f.status === s).length;
   const parts = [[by("resolved"), "resolved"], [by("void"), "void"], [by("open"), "open"]].filter(([k]) => k).map(([k, w]) => `${k} ${w}`);
-  const head = `${n} yes/no question${n === 1 ? "" : "s"}${parts.length ? ` (${parts.join(", ")})` : ""} in this ${r.format}.`;
+  const m = r.forecasts.filter((f) => f.options).length, b = n - m;
+  const plural = (k: number) => (k === 1 ? "" : "s");
+  const kinds = !m ? `${n} yes/no question${plural(n)}` : !b ? `${m} multiple-choice question${plural(m)}`
+    : `${b} yes/no and ${m} multiple-choice question${plural(m)}`;
+  const head = `${kinds}${parts.length ? ` (${parts.join(", ")})` : ""} in this ${r.format}.`;
   const skip = r.skipped.map((s) => `${s.n} ${s.reason}`).join(", ");
   return skip ? `${head} Left out: ${skip}.` : head;
 }
