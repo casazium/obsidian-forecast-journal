@@ -194,9 +194,13 @@ Your chance starts on the day you make (or update) the forecast: nothing goes on
 there it rises in a straight line to your 10% date, then follows your dates, then tails off after your 90%
 date. As you pick, a table shows your chance before, between and after your dates, beside the market's.
 
-**Linking a date ladder.** Two kinds of event can back a date forecast:
+**Linking a date ladder.** Three kinds of event can back a date forecast:
 - Polymarket "…by …?" events, one market per deadline ("by December 31, 2026?"). Each counts up to the end
   of that day.
+- Polymarket "…continues through …?" events ("Israel x Iran ceasefire continues through…?"), for "When will
+  X end?". They're read the other way round: a market's chance it's still going through a day becomes the
+  chance it has ended by then (70% still going through Dec 15 is 30% ended by Dec 15). *Look up* fills in
+  "When will Israel x Iran ceasefire end?", and the lookup line says it's read as when it ends.
 - Kalshi "When will…?" events whose markets are "Before Jan 1, 2029", "Before 2028" or "By 2030". "Before"
   means by the day before.
 
@@ -209,18 +213,22 @@ date. As you pick, a table shows your chance before, between and after your date
   is left out as stale; the lookup line says how many.
 - **Resolution** is automatic once some deadline has settled YES and every earlier one has settled. The
   result is the window between the day after the last NO and the first YES deadline, or the exact day when
-  those meet. If a NO settled before its own deadline, or the settlements disagree, it's left to you.
+  those meet. If a NO settled before its own deadline, or the settlements disagree, it's left to you. For a
+  "continues through" event, that's the window between the day after the last day it was still going and
+  the first deadline it had ended by.
 - **When every deadline settles NO**, the forecast stays open: it hasn't happened yet, but it still might.
   *Needs attention* says the market ended. **Resolve** offers *not by …* in one click, or enter the date
   once it happens.
 - **Resolve** by hand takes a date (pick it or type it), a month (`April 2027`), a window (`Apr 1 – Apr 30,
   2027`), `before May 2027`, or `not by 2027-12-31`. On Polymarket, Resolve also shows roughly when the
-  YES markets closed: usually about when it was confirmed.
+  YES markets closed (for a "continues through" event, the ones it had ended by): usually about when it
+  was confirmed.
 - Refused:
   - events where only one market can win;
   - markets that aren't days: meeting names, seasons, weeks, times of day;
   - two markets with the same deadline;
-  - Polymarket ladders that count down to something *ending* ("ceasefire continues through …?").
+  - other Polymarket events that ask whether something is still going ("Will Maduro still be in power by
+    …?"); only "…continues through …?" ladders are read.
 
 In the note, dates are written as `YYYY-MM-DD`:
 ```yaml

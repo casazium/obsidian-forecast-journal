@@ -52,6 +52,11 @@ export interface RangeSource {
   dates?: { today: number };
   /** Date ladders: markets left out as stale (past their deadline and never settled). */
   dropped?: string[];
+  /**
+   * A "…continues through …?" ladder, read the other way round: each market's price and state here are
+   * already "it has ended by then" (see date-markets.ts).
+   */
+  until?: true;
 }
 
 /**

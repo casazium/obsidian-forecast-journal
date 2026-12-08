@@ -355,6 +355,27 @@ describe("live market APIs", { timeout: 120_000 }, () => {
     console.log(`   polymarket: read ${read} of ${tried} candidate events`);
     assert.ok(read >= 1, "at least one Polymarket \"by\" event reads as a date ladder");
     eq("a one-winner Polymarket event was refused", refusedNeg, true);
+
+    // "…continues through …?": read as when it ends. The Iran ceasefire of May 2026 was still going through May 24
+    // and had ended by May 25.
+    const iran = await lookupDateRange({ provider: "polymarket", id: "iran-ceasefire-continues-through" }, KB);
+    console.log("   how long:", iran.title, iran.markets.map((m) => `${isoOf(m.iv.hi!)}:${m.state}`).join(", "));
+    eq("read as when it ends", iran.until, true);
+    const ir = dateResolution(iran);
+    eq("ended on May 25", ir && "value" in ir ? isoOf(ir.value) : ir, "2026-05-25");
+    // Open ones: the chance it has ended rises with the deadline.
+    let until = 0;
+    for (const e of evs) {
+      if (e.negRisk || !/continues? through/i.test(e.title)) continue;
+      const src = await lookupDateRange({ provider: "polymarket", id: e.slug }, KB).catch(() => undefined);
+      const uc = src && marketCdf(src, 1);
+      if (!src || typeof uc !== "object") continue;
+      eq(`${e.slug} read as when it ends`, src.until, true);
+      eq(`${e.slug} CDF rises`, uc.cum.every((x, i) => i === 0 || x >= uc.cum[i - 1] - 0.05), true);
+      console.log("   how long (open):", src.title, src.markets.map((m) => `${isoOf(m.iv.hi!)}:${m.p ?? m.state}`).join(", "));
+      if (++until >= 2) break;
+    }
+    console.log(`   how long: read ${until} open "continues through" events`);
   });
   it("linking number and date forecasts later: reading real events through the Link window's steps", async () => {
     console.log("— live: linking number and date forecasts");

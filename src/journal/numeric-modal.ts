@@ -10,8 +10,8 @@ import { MarketCdf, RangeSource, describeRange, marketCdf, rangeResolution } fro
 import { NumericForecast, distOf } from "./numeric-note";
 import { createNumeric, rangeText, resolveNumeric, resultText, updateNumeric } from "./numeric-store";
 import { Scale, marketMedianText } from "./scale";
-import { dayOf, fmtDate, isoOf, localDay, parseDateAnswer } from "./dates";
-import { confirmedAround, dateMarketEnded, dateResolution } from "./date-markets";
+import { fmtDate, isoOf, localDay, parseDateAnswer } from "./dates";
+import { confirmedAround, dateMarketEnded, dateQuestion, dateResolution, describeDates } from "./date-markets";
 import { fmtPct } from "./schema";
 import { setResolves } from "./store";
 
@@ -44,14 +44,7 @@ export async function readDates(host: JournalHost, input: string): Promise<{ src
   return { src, cdf: c };
 }
 
-/** "Polymarket event: GPT-6 released by…? · 4 deadlines trading · last Dec 31, 2027" (and what was left out as stale). */
-export function describeDates(src: RangeSource): string {
-  const n = src.markets.filter((m) => m.state === "open" && m.p !== undefined).length;
-  const end = src.endDate ? dayOf(src.endDate) : undefined;
-  const last = end !== undefined ? ` · last deadline ${fmtDate(end)}` : "";
-  const dropped = src.dropped?.length ? ` · ${src.dropped.length} past deadline${src.dropped.length === 1 ? "" : "s"} never settled, left out` : "";
-  return `${PROVIDER_NAME[src.spec.provider]} event: ${src.title} · ${n} deadline${n === 1 ? "" : "s"} trading${last}${dropped}`;
-}
+export { describeDates } from "./date-markets";
 
 /** The "you vs the market" table under the points. */
 export function renderBuckets(el: HTMLElement, rows: BucketRow[] | string | undefined, blind: boolean) {
@@ -561,8 +554,8 @@ export class DateForecastModal extends Modal {
       this.srcCdf = cdf;
       this.srcAt = Date.now();
       if (!this.question.trim() || this.question === this.autoQuestion) {
-        this.question = this.autoQuestion = src.title;
-        this.questionText.setValue(src.title);
+        this.question = this.autoQuestion = dateQuestion(src.title, !!src.until);
+        this.questionText.setValue(this.question);
       }
       this.renderInfo();
       this.refresh();

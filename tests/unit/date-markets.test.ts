@@ -2,10 +2,10 @@ import { KB, ok, routes } from "../helpers";
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { __setRequestHandler } from "obsidian";
-import { apiTime, dayOf, datesIn, isoOf, localDay } from "../../src/journal/dates";
+import { apiTime, dayOf, datesIn, etDay, isoOf, localDay } from "../../src/journal/dates";
 import {
-  STALE_DAYS, byDay, confirmedAround, dateMarketEnded, dateResolution, dateSource, deadlineProblem, kalshiDeadline, polymarketDateTitle,
-  polymarketDeadline,
+  DateMarketIn, STALE_DAYS, byDay, confirmedAround, dateMarketEnded, dateQuestion, dateResolution, dateSource, deadlineProblem, describeDates,
+  flipUntil, kalshiDeadline, polymarketDateTitle, polymarketDeadline, untilTitle,
 } from "../../src/journal/date-markets";
 import { lookupDateRange } from "../../src/journal/markets";
 import { RangeMarket, RangeSource, marketCdf, marketQuantile } from "../../src/journal/numeric-markets";
@@ -45,11 +45,20 @@ describe("polymarketDateTitle", () => {
     }
   });
 
-  it("refuses survival ladders and titles that don't ask by when", () => {
-    assert.match(polymarketDateTitle("Israel x Iran ceasefire continues through...?")!, /how long something lasts/);
-    assert.match(polymarketDateTitle("Will the ceasefire hold until...?")!, /how long/);
+  it("accepts '…continues through …?' ladders, read as when it ends", () => {
+    for (const t of ["Israel x Iran ceasefire continues through...?", "Will the ceasefire hold until...?", "Will the Iran ceasefire continue through May 20?"]) {
+      assert.equal(polymarketDateTitle(t), undefined, t);
+    }
+  });
+
+  it("refuses other 'still going' titles and titles that don't ask by when", () => {
+    assert.match(polymarketDateTitle("Will Maduro still be in power by...?")!, /whether something is still going/);
+    assert.match(polymarketDateTitle("Inflation continues to rise by...?")!, /still going/);
+    assert.match(polymarketDateTitle("Ceasefire remains?")!, /still going/);
     assert.match(polymarketDateTitle("Fed decision in January?")!, /aren't dates/);
     assert.match(polymarketDateTitle("")!, /aren't dates/);
+    // "Last" in a name isn't "lasts through".
+    assert.match(polymarketDateTitle("Highest score on Humanity's Last Exam in 2026?")!, /aren't dates/);
   });
 });
 
@@ -339,8 +348,8 @@ describe("lookupDateRange: Polymarket", () => {
     const look = () => lookupDateRange({ provider: "polymarket", id: "e" }, KB, NOW);
     ev({ negRisk: true });
     await assert.rejects(look(), /Only one market/);
-    ev({ title: "Israel x Iran ceasefire continues through...?", markets: [gm({ groupItemTitle: "July 18", question: "…through July 18?", createdAt: "2026-07-16T23:00:33Z" })] });
-    await assert.rejects(look(), /how long something lasts/);
+    ev({ title: "Will Maduro still be in power by...?", markets: [gm({ groupItemTitle: "December 31, 2026", question: "…by December 31, 2026?" })] });
+    await assert.rejects(look(), /still going/);
     ev({ title: "What will Gold (GC) hit__ by end of December?", markets: [gm({ groupItemTitle: "$3,000", question: "Will Gold hit $3,000 by December 31, 2026?" })] });
     await assert.rejects(look(), /Not every market/);
     ev({ title: "Fed rate cut by...?", markets: [gm({ groupItemTitle: "January 2027 Meeting", question: "Fed cut by January 2027 meeting?" })] });
@@ -353,6 +362,135 @@ describe("lookupDateRange: Polymarket", () => {
 
   it("refuses Manifold", async () => {
     await assert.rejects(lookupDateRange({ provider: "manifold", id: "x" }, KB, NOW), /Manifold/);
+  });
+});
+
+describe("'…continues through …?' ladders", () => {
+  it("knows them by a verb of lasting followed by through / until / past", () => {
+    for (const t of [
+      "Israel x Iran ceasefire continues through...?", "Will the Iran ceasefire continue through May 20?", "US-Iran effective ceasefire continues through...?",
+      "Will the ceasefire hold until...?", "Truce holds through...?", "Government remains in office until...?", "Ceasefire remains in place through...?",
+      "Starmer stays until...?", "Shutdown lasts beyond...?", "Coalition survives past...?", "Deal stays in effect till...?", "CONTINUES THROUGH...?",
+    ]) assert.equal(untilTitle(t), true, t);
+    for (const t of [
+      "Netanyahu out by...?", "Highest score on Humanity's Last Exam in 2026?", "Will Maduro still be in power by...?", "Inflation continues to rise by...?",
+      "Bitcoin above $100k through...?", "Ceasefire through...?", "Will the truce last?", "", "Discontinued through 2027?",
+    ]) assert.equal(untilTitle(t), false, t);
+  });
+
+  it("asks when it ends, from what comes before the verb", () => {
+    assert.equal(dateQuestion("Israel x Iran ceasefire continues through...?", true), "When will Israel x Iran ceasefire end?");
+    assert.equal(dateQuestion("Will the Iran ceasefire continue through May 20?", true), "When will the Iran ceasefire end?");
+    assert.equal(dateQuestion("  will the truce hold until...?", true), "When will the truce end?");
+    assert.equal(dateQuestion("Ceasefire remains in place through...?", true), "When will Ceasefire end?");
+    // Nothing before the verb, or not such a ladder: the title as it is.
+    assert.equal(dateQuestion("Continues through...?", true), "Continues through...?");
+    assert.equal(dateQuestion("Netanyahu out by...?", false), "Netanyahu out by...?");
+    assert.equal(dateQuestion("Ceasefire continues through...?", false), "Ceasefire continues through...?");
+  });
+
+  it("reads each market the other way round: ended by its day", () => {
+    const m: DateMarketIn = { id: "a", name: "July 18", deadline: D("2026-07-18"), state: "open", p: 0.685, closedAt: 5 };
+    assert.deepEqual(flipUntil(m), { ...m, p: 0.315 });
+    assert.equal(flipUntil({ ...m, p: 0.34 }).p, 0.66);
+    assert.equal(flipUntil({ ...m, p: 0 }).p, 1);
+    assert.equal(flipUntil({ ...m, p: 1 }).p, 0);
+    assert.deepEqual([flipUntil({ ...m, state: "yes", p: undefined }).state, flipUntil({ ...m, state: "no", p: undefined }).state, flipUntil({ ...m, state: "void", p: undefined }).state], ["no", "yes", "void"]);
+    const settled = flipUntil({ id: "b", name: "x", deadline: 1, state: "yes" });
+    assert.ok(!("p" in settled));
+    assert.equal(settled.state, "no");
+  });
+
+  // US x Iran on Dec 7: 97.2% still going through Dec 3 (settled since), 87.5% through Dec 7, 68.5% through Dec 15, …
+  const usIran = (extra: Record<string, unknown>[] = []) => ok({
+    slug: "us-iran", title: "US-Iran effective ceasefire continues through...?", negRisk: false, createdAt: "2026-11-30T18:00:00Z",
+    markets: [
+      gm({ groupItemTitle: "December 15, 2026", question: "US x Iran effective ceasefire continues through December 15, 2026?", outcomePrices: '["0.685", "0.315"]' }),
+      gm({ groupItemTitle: "December 31, 2026", question: "…through December 31, 2026?", outcomePrices: '["0.34", "0.66"]' }),
+      gm({ groupItemTitle: "January 31, 2027", question: "…through January 31, 2027?", outcomePrices: '["0.23", "0.77"]' }),
+      gm({ groupItemTitle: "December 7, 2026", question: "…through December 7, 2026?", outcomePrices: '["0.875", "0.125"]' }),
+      gm({ groupItemTitle: "December 3, 2026", question: "…through December 3, 2026?", closed: true, closedTime: "2026-12-06 22:00:00+00", outcomePrices: '["1", "0"]' }),
+      ...extra,
+    ],
+  });
+
+  it("reads an open one as the chance it has ended by each deadline", async () => {
+    routes({ "/events/slug/us-iran": usIran() });
+    const src = await lookupDateRange({ provider: "polymarket", id: "us-iran" }, KB, NOW);
+    assert.equal(src.until, true);
+    assert.equal(src.title, "US-Iran effective ceasefire continues through...?");
+    assert.deepEqual(src.markets.map((m) => [isoOf(m.iv.hi!), m.state, m.p]), [
+      ["2026-12-03", "no", undefined], ["2026-12-07", "open", 0.125], ["2026-12-15", "open", 0.315], ["2026-12-31", "open", 0.66], ["2027-01-31", "open", 0.77],
+    ]);
+    const c = marketCdf(src, 1);
+    assert.ok(typeof c !== "string");
+    assert.deepEqual(c.cum, [0.125, 0.315, 0.66, 0.77]);
+    assert.equal(c.openTop, true);
+    assert.equal(isoOf(Math.round(marketQuantile(c, 0.5))), "2026-12-24"); // 50% lies 54% of the way from Dec 15 (31.5%) to Dec 31 (66%)
+    assert.match(describeDates(src), /^Polymarket event: US-Iran effective ceasefire continues through\.\.\.\? · 4 deadlines trading · last deadline Jan 31, 2027 · read as when it ends/);
+    assert.equal(dateResolution(src), null);
+    assert.equal(dateMarketEnded(src), undefined);
+  });
+
+  it("leaves by-ladders as they were", async () => {
+    routes({ "/events/slug/by": ok({ slug: "by", title: "X by...?", negRisk: false, markets: [gm({ groupItemTitle: "December 31, 2026", question: "X by December 31, 2026?", outcomePrices: '["0.2", "0.8"]' })] }) });
+    const src = await lookupDateRange({ provider: "polymarket", id: "by" }, KB, NOW);
+    assert.ok(!("until" in src));
+    assert.equal(src.markets[0].p, 0.2);
+    assert.ok(!/when it ends/.test(describeDates(src)));
+  });
+
+  // The Iran ceasefire in May 2026: still going through May 24 (settled after its day), ended by May 27 (settled
+  // NO on May 26, before its day: it had ended).
+  const iran = (over: Record<string, Record<string, unknown>> = {}) => ok({
+    slug: "iran", title: "Iran ceasefire continues through...?", negRisk: false, closed: true,
+    markets: [
+      ["May 20", '["1", "0"]', "2026-05-22 06:17:41+00"], ["May 21", '["1", "0"]', "2026-05-23 06:12:15+00"], ["May 22", '["1", "0"]', "2026-05-24 06:11:51+00"],
+      ["May 24", '["1", "0"]', "2026-06-02 01:46:36+00"], ["May 27", '["0", "1"]', "2026-05-26 01:34:10+00"], ["May 31", '["0", "1"]', "2026-05-26 01:30:40+00"],
+      ["June 7", '["0", "1"]', "2026-05-26 01:30:40+00"],
+    ].map(([g, prices, closedTime]) => gm({
+      groupItemTitle: g, question: `Will the Iran ceasefire continue through ${g}?`, closed: true, outcomePrices: prices, closedTime, createdAt: "2026-05-15T12:00:00Z", ...over[g],
+    })),
+  });
+
+  it("resolves to the window between the last day it was still going and the first day it had ended", async () => {
+    routes({ "/events/slug/iran": iran() });
+    const src = await lookupDateRange({ provider: "polymarket", id: "iran" }, KB, NOW);
+    assert.deepEqual(src.markets.map((m) => m.state), ["no", "no", "no", "no", "yes", "yes", "yes"]);
+    assert.deepEqual(dateResolution(src), { lo: D("2026-05-25"), hi: D("2026-05-27") });
+    // Its "ended" markets closed when the end was confirmed.
+    assert.equal(confirmedAround(src), etDay(Date.parse("2026-05-26T01:30:40Z")));
+    assert.equal(isoOf(confirmedAround(src)!), "2026-05-25");
+  });
+
+  it("pins the day when the last day still going is the day before the first ended", async () => {
+    routes({ "/events/slug/iran": iran({ "May 27": { groupItemTitle: "May 25", question: "Will the Iran ceasefire continue through May 25?" } }) });
+    assert.deepEqual(dateResolution(await lookupDateRange({ provider: "polymarket", id: "iran" }, KB, NOW)), { value: D("2026-05-25") });
+  });
+
+  it("doesn't resolve when the settlements disagree, or a 'still going' one settled before its own day", async () => {
+    // Still going through June 7 after it had ended by May 27: contradictory.
+    routes({ "/events/slug/iran": iran({ "June 7": { outcomePrices: '["1", "0"]', closedTime: "2026-06-09 00:00:00+00" } }) });
+    assert.equal(dateResolution(await lookupDateRange({ provider: "polymarket", id: "iran" }, KB, NOW)), null);
+    // "Still going through May 24" settled on May 20: closed early, so the bound isn't trusted.
+    routes({ "/events/slug/iran": iran({ "May 24": { closedTime: "2026-05-20 12:00:00+00" } }) });
+    assert.equal(dateResolution(await lookupDateRange({ provider: "polymarket", id: "iran" }, KB, NOW)), null);
+  });
+
+  it("says the market ended when it was still going through every deadline", async () => {
+    const allYes = ok({
+      slug: "held", title: "Truce holds through...?", negRisk: false, closed: true,
+      markets: ["May 20", "May 31"].map((g, i) => gm({ groupItemTitle: `${g}, 2026`, question: `Truce holds through ${g}, 2026?`, closed: true, outcomePrices: '["1", "0"]', closedTime: `2026-06-0${i + 1} 00:00:00+00` })),
+    });
+    routes({ "/events/slug/held": allYes });
+    const src = await lookupDateRange({ provider: "polymarket", id: "held" }, KB, NOW);
+    assert.equal(dateResolution(src), null);
+    assert.equal(dateMarketEnded(src), D("2026-05-31"));
+  });
+
+  it("is void when every market was voided", async () => {
+    routes({ "/events/slug/iran": iran(Object.fromEntries(["May 20", "May 21", "May 22", "May 24", "May 27", "May 31", "June 7"].map((g) => [g, { outcomePrices: '["0.5", "0.5"]' }]))) });
+    assert.deepEqual(dateResolution(await lookupDateRange({ provider: "polymarket", id: "iran" }, KB, NOW)), { void: true });
   });
 });
 

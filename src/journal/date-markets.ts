@@ -1,5 +1,6 @@
 import { AnswerState } from "./events";
-import { apiTime, dayFromParts, datesIn, etDay, partsOf, parseLooseDate, windowOf } from "./dates";
+import { PROVIDER_NAME } from "../types";
+import { apiTime, dayFromParts, dayOf, datesIn, etDay, fmtDate, partsOf, parseLooseDate, windowOf } from "./dates";
 import { NumericResult } from "./numeric";
 import { RangeMarket, RangeSource } from "./numeric-markets";
 
@@ -14,8 +15,12 @@ import { RangeMarket, RangeSource } from "./numeric-markets";
  *   "Before Oct 2026", or "By 2030" (by Dec 31, 2030). Not mutually exclusive.
  *
  * A deadline D ("by D") is the answer interval {hi: D, inclusive}: with a step of a day its edge is D + ½.
- * Ladders that count down to something *ending* ("ceasefire continues through …?", where YES means it
- * hasn't happened yet) aren't read.
+ *
+ * Polymarket also has ladders that count down to something *ending*: "Israel x Iran ceasefire continues
+ * through …?", where YES at D means it's still going at the end of D. Those are read the other way round
+ * (`untilTitle`): the chance it has ended by D is 1 − the price, a market settled NO means it ended by its
+ * day, and the forecast is when it ends. Other titles that ask whether something is still going ("Will X
+ * still be CEO by …?") aren't read.
  */
 
 /** Days after a deadline that a market not yet settled is waited for before it's dropped as stale. */
@@ -27,13 +32,40 @@ export const byDay = (day: number) => ({ hi: day, hiIncl: true, loIncl: false })
 /** The last day a date market covers. */
 export const deadlineOf = (m: RangeMarket): number => m.iv.hi!;
 
-/** A Polymarket event's title asks "by when" (and not "how long it lasts"). */
+/** "X continues / holds / remains (in place) / stays / lasts / survives through / until / past …?": where it's said. */
+const UNTIL = /\b(?:continu(?:e|es|ing)|holds?|remains?|stays?|lasts?|survives?)\s+(?:in\s+(?:place|effect|force|power|office)\s+)?(?:through|until|till|past|beyond)\b/i;
+
+/** A Polymarket event that counts down to something ending: YES at each deadline means it's still going. */
+export const untilTitle = (title: string): boolean => UNTIL.test(title);
+
+/**
+ * The question for a date forecast backed by this event: "When will Israel x Iran ceasefire end?" for a
+ * "…continues through…?" ladder (the event's title otherwise).
+ */
+export function dateQuestion(title: string, until: boolean): string {
+  if (!until) return title;
+  const m = UNTIL.exec(title);
+  const subject = (m ? title.slice(0, m.index) : "").replace(/^\s*will\s+/i, "").trim();
+  return subject ? `When will ${subject} end?` : title;
+}
+
+/** Why a Polymarket event's title can't back a date forecast, or undefined if it can ("…by …?", or "…continues through …?"). */
 export function polymarketDateTitle(title: string): string | undefined {
-  if (/\b(continu\w*|holds?|remains?|still|lasts?)\b/i.test(title)) {
-    return "That event asks how long something lasts (YES means it hasn't happened yet), which a date forecast can't read yet.";
+  if (untilTitle(title)) return undefined;
+  if (/\b(continu\w*|still|remains?|holds?)\b/i.test(title)) {
+    return "That event asks whether something is still going in a way a date forecast can't read yet (only \"…continues through …?\" ladders are).";
   }
   if (!/\b(by|before)\b/i.test(title)) return "That Polymarket event's markets aren't dates (\"…by December 31?\"), so it can't back a date forecast.";
   return undefined;
+}
+
+/**
+ * A market of a "…continues through …?" ladder read as "ended by …": YES and NO swap, and the price is the
+ * chance it has ended (1 − the chance it's still going). Void and open stay as they are.
+ */
+export function flipUntil(m: DateMarketIn): DateMarketIn {
+  const state: AnswerState = m.state === "yes" ? "no" : m.state === "no" ? "yes" : m.state;
+  return { ...m, state, ...(m.p !== undefined ? { p: Math.round((1 - m.p) * 1e6) / 1e6 } : {}) };
 }
 
 interface PmMarket { groupItemTitle?: string; question?: string; createdAt?: string; startDate?: string }
@@ -176,4 +208,14 @@ export function dateMarketEnded(src: RangeSource): number | undefined {
 export function confirmedAround(src: RangeSource): number | undefined {
   const days = src.markets.filter((m) => m.state === "yes" && m.closedAt !== undefined).map((m) => etDay(m.closedAt!));
   return days.length ? Math.min(...days) : undefined;
+}
+
+/** "Polymarket event: GPT-6 released by…? · 4 deadlines trading · last Dec 31, 2027" (and what was left out as stale). */
+export function describeDates(src: RangeSource): string {
+  const n = src.markets.filter((m) => m.state === "open" && m.p !== undefined).length;
+  const end = src.endDate ? dayOf(src.endDate) : undefined;
+  const last = end !== undefined ? ` · last deadline ${fmtDate(end)}` : "";
+  const dropped = src.dropped?.length ? ` · ${src.dropped.length} past deadline${src.dropped.length === 1 ? "" : "s"} never settled, left out` : "";
+  const until = src.until ? " · read as when it ends (the chance it has ended by each deadline)" : "";
+  return `${PROVIDER_NAME[src.spec.provider]} event: ${src.title} · ${n} deadline${n === 1 ? "" : "s"} trading${last}${until}${dropped}`;
 }

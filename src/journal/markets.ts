@@ -4,7 +4,7 @@ import { MarketSpec, PROVIDER_NAME, priceOf } from "../types";
 import { fmtPct } from "./schema";
 import { AnswerState, EventAnswer, EventResolution, MarketEvent, eventResolution, marketProbs } from "./events";
 import { RangeMarket, RangeSource, guessStep, kalshiInterval, polymarketIntervals, unitOf } from "./numeric-markets";
-import { DateMarketIn, dateSource, deadlineProblem, kalshiDeadline, polymarketDateTitle, polymarketDeadline } from "./date-markets";
+import { DateMarketIn, dateSource, deadlineProblem, flipUntil, kalshiDeadline, polymarketDateTitle, polymarketDeadline, untilTitle } from "./date-markets";
 import { apiTime, etDay, isoOf, localDay } from "./dates";
 
 /**
@@ -337,7 +337,8 @@ export async function lookupRange(spec: MarketSpec, kalshiBase: string): Promise
 
 /**
  * Reads a date ladder for a date forecast: a Polymarket "…by December 31, 2026?" event or a Kalshi "When
- * will…?" event whose markets are "Before Jan 1, 2029". Throws if it isn't one (see date-markets.ts).
+ * will…?" event whose markets are "Before Jan 1, 2029", or a Polymarket "…continues through …?" event read
+ * as when it ends (`until`). Throws if it isn't one (see date-markets.ts).
  */
 export async function lookupDateRange(spec: MarketSpec, kalshiBase: string, now = Date.now()): Promise<RangeSource> {
   if (spec.provider === "manifold") throw new Error("Manifold questions can't back a date forecast; only Kalshi and Polymarket events with dated markets can.");
@@ -368,19 +369,23 @@ export async function lookupDateRange(spec: MarketSpec, kalshiBase: string, now 
   const days = live.map(polymarketDeadline);
   const bad = deadlineProblem(days, "Polymarket");
   if (bad) throw new Error(bad);
+  const until = untilTitle(title);
   const ms: DateMarketIn[] = live.map((m, i) => {
     const state = gammaState(m);
     const closedAt = apiTime(m.closedTime);
-    return {
+    const read: DateMarketIn = {
       // A market with no answer label has its date in its question (see polymarketDeadline).
       id: m.slug!, name: (m.groupItemTitle ?? "").trim() || m.question!, deadline: days[i]!, state,
       ...(state === "open" ? { p: gammaYesPrice(m) } : {}),
       ...(closedAt !== undefined ? { closedAt } : {}),
     };
+    // "…continues through D?": still going at D. What's forecast is when it ends.
+    return until ? flipUntil(read) : read;
   });
   return dateSource({
     spec: { provider: "polymarket", id: e.slug },
     title,
+    ...(until ? { until: true as const } : {}),
     endDate: isoOf(Math.max(...(days as number[]))),
     url: `https://polymarket.com/event/${e.slug}`,
   }, ms, todayEt, today, e.closed === true);

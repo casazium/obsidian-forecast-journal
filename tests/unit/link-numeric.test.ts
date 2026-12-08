@@ -664,4 +664,41 @@ describe("linking a forecast to a live event, then resolving it", () => {
     assert.equal(app.fm(file.path).market, "polymarket:x-by");
     void localDay; void DAY;
   });
+
+  it("links 'When will it end?' to a '…continues through …?' ladder and resolves it when it has ended", async () => {
+    mock.timers.reset();
+    const app = new FakeApp();
+    const file = app.add("F/truce.md", dateFm({ question: "When will the truce end?", quantiles: ["2026-12-10", "2027-01-15", "2027-06-01"], history: ["2026-12-01 10:00 · q 2026-12-10 / 2027-01-15 / 2027-06-01"] }), "## Log\n");
+    let settled = false;
+    const tm = (g: string, bid: string, ask: string, result: "1" | "0", closedTime: string) => ({
+      slug: g.replace(/\W+/g, "-"), groupItemTitle: g, question: `Truce continues through ${g}?`, active: true,
+      ...(settled ? { closed: true, outcomePrices: `["${result}", "${1 - Number(result)}"]`, closedTime } : { bestBid: bid, bestAsk: ask }),
+    });
+    routes({ "/events/slug/truce": () => ok({ slug: "truce", title: "Truce continues through...?", negRisk: false, markets: [
+      // Still going through Dec 15 (settled two days after it), ended by Dec 31 and Mar 31 (settled on Dec 20, when it ended).
+      tm("December 15, 2026", "0.69", "0.71", "1", "2026-12-17 12:00:00+00"),
+      tm("December 31, 2026", "0.39", "0.41", "0", "2026-12-20 15:00:00+00"),
+      tm("March 31, 2027", "0.19", "0.21", "0", "2026-12-20 15:00:00+00"),
+    ] }) });
+    const f = numericForFile(app as never, file)!;
+    const r = await readForLink(f, "polymarket:truce", KB, LINK_AT);
+    assert.equal(r.src.until, true);
+    // Read as the chance it has ended by each deadline.
+    assert.deepEqual(readCdf(r)?.cum, [0.3, 0.6, 0.8]);
+    const c = linkCheck(f, r, true, 7, LINK_AT);
+    assert.equal(c.problem, undefined);
+    assert.deepEqual(c.warnings.map((w) => w.slice(0, 44)), ["The market's last deadline is Mar 31, 2027, "]);
+    await linkNumeric(app as never, file, { market: r.src.spec, mkt: readCdf(r) }, LINK_AT);
+    assert.equal(app.fm(file.path).history[1], "2026-12-04 09:30 · q 2026-12-10 / 2027-01-15 / 2027-06-01 · mkt 2026-12-15:30% 2026-12-31:60% 2027-03-31:80%");
+
+    settled = true;
+    const h = { ...host(app), recordObserved: () => {}, saveState: async () => {}, notifyChanged: () => {} } as never;
+    const res = await checkAllResolutions(h);
+    assert.deepEqual(res.resolved.map((x) => x.result), ["Dec 16 – Dec 31, 2026"]);
+    const done = numericForFile(app as never, file)!;
+    assert.equal(done.status, "resolved");
+    const s = scoreNumeric(done, "time")!;
+    assert.equal(s.marketFrom, LINK_AT);
+    assert.ok(s.market !== undefined && s.you !== undefined);
+  });
 });
