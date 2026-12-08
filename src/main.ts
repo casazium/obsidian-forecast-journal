@@ -16,6 +16,8 @@ import { numericLinkProblem } from "./journal/link-numeric";
 import { BASES_MIN_VERSION, ensureBase, recreateBase } from "./journal/bases";
 import { PracticeChange, PracticeRecord, applyPractice } from "./journal/practice";
 import { PracticeModal } from "./journal/practice-modal";
+import { RangePracticeChange, RangePracticeRecord, applyRangePractice } from "./journal/practice-ranges";
+import { RangePracticeModal } from "./journal/practice-ranges-modal";
 import { AUTO_CHECK_TICK_MS, autoCheckDue, checkAllResolutions } from "./journal/resolver";
 import { ScoringMode } from "./journal/scoring";
 import { today } from "./journal/schema";
@@ -60,6 +62,8 @@ interface State {
   /** Practice answers on resolved Manifold questions; never notes, never in your real stats. */
   practice?: PracticeRecord[];
   practiceSkipped?: string[];
+  /** Practice answers on settled number and date questions (Kalshi and Polymarket); the same. */
+  practiceRanges?: RangePracticeRecord[];
 }
 
 const DASHBOARD_BLOCK = "```forecasts\n```\n";
@@ -88,6 +92,11 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
   practiceSkipped = () => this.state.practiceSkipped ?? [];
   async savePractice(change: PracticeChange) {
     Object.assign(this.state, applyPractice(this.state, change));
+    await this.persist();
+  }
+  rangePractice = () => this.state.practiceRanges ?? [];
+  async saveRangePractice(change: RangePracticeChange) {
+    this.state.practiceRanges = applyRangePractice(this.state.practiceRanges, change);
     await this.persist();
   }
   snoozed = () => this.state.snoozed;
@@ -157,6 +166,7 @@ export default class ForecastJournalPlugin extends Plugin implements DashboardHo
     this.addCommand({ id: "new-forecast", name: "New forecast", callback: () => new NewForecastModal(this).open() });
     this.addCommand({ id: "new-date-forecast", name: "New date forecast (when will it happen?)", callback: () => new DateForecastModal(this).open() });
     this.addCommand({ id: "practice", name: "Practice: forecast a resolved question", callback: () => new PracticeModal(this).open() });
+    this.addCommand({ id: "practice-ranges", name: "Practice: forecast a settled number or date", callback: () => new RangePracticeModal(this).open() });
     this.addCommand({ id: "open-dashboard", name: "Open forecast dashboard", callback: () => void this.openDashboard() });
     // The base uses Group by and column summaries, which Bases gained in Obsidian 1.10.3.
     if (requireApiVersion(BASES_MIN_VERSION)) this.addCommand({

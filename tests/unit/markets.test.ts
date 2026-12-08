@@ -2,7 +2,8 @@ import { KB, gamma, kalshiMarket, manifold, ok, routes } from "../helpers";
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { __requests, __setRequestHandler } from "obsidian";
-import { checkMarket, checkResolution, describeMarket, lookup, savedMessage } from "../../src/journal/markets";
+import { checkMarket, checkResolution, describeMarket, lookup, lookupEvent, lookupRange, savedMessage } from "../../src/journal/markets";
+import { rangeResolution } from "../../src/journal/numeric-markets";
 
 const K = { provider: "kalshi" as const, id: "KXTEST" };
 const P = { provider: "polymarket" as const, id: "test-market" };
@@ -89,7 +90,7 @@ describe("Kalshi lookup from an event ticker (a kalshi.com page link)", () => {
     const i = await lookup(E, KB);
     assert.deepEqual(i.spec, { provider: "kalshi", id: "KXEV-26-ONE" });
     assert.ok(Math.abs(i.p! - 0.32) < 1e-9);
-    assert.deepEqual(__requests, [`${KB}/markets/KXEV-26`, `${KB}/events/KXEV-26?with_nested_markets=false`]);
+    assert.deepEqual(__requests, [`${KB}/markets/KXEV-26`, `${KB}/historical/markets/KXEV-26`, `${KB}/events/KXEV-26?with_nested_markets=false`]);
   });
   it("doesn't ask for the event when the ticker is a market", async () => {
     routes({ "/markets/KXEV-26": kalshiMarket({ ticker: "KXEV-26" }) });
@@ -99,7 +100,8 @@ describe("Kalshi lookup from an event ticker (a kalshi.com page link)", () => {
   it("encodes the ticker and drops a trailing slash from the base", async () => {
     routes({ "/markets/": { status: 404 }, "/events/": event([mkt("X")]) });
     await lookup({ provider: "kalshi", id: "A B" }, KB + "/");
-    assert.equal(__requests[1], `${KB}/events/A%20B?with_nested_markets=false`);
+    assert.equal(__requests[1], `${KB}/historical/markets/A%20B`);
+    assert.equal(__requests[2], `${KB}/events/A%20B?with_nested_markets=false`);
   });
   it("lists open markets to choose from when there are several", async () => {
     routes({ "/markets/": { status: 404 }, "/events/": event([
@@ -147,6 +149,72 @@ describe("Kalshi lookup from an event ticker (a kalshi.com page link)", () => {
     await assert.rejects(checkResolution(E, KB), /Market not found/);
     await assert.rejects(checkMarket(E, KB), /Market not found/);
     assert.ok(__requests.every((u) => !u.includes("/events/")));
+  });
+});
+
+describe("Kalshi's historical archive (markets that settled a while ago)", () => {
+  const H = (ticker: string, m: Record<string, unknown> = {}) => ({ ticker, title: "CPI", status: "finalized", ...m });
+  const CPI = [
+    H("KXCPIYOY-26AUG-T3.2", { strike_type: "greater", floor_strike: 3.2, yes_sub_title: "Above 3.2%", result: "yes", expiration_value: "Above 3.3%" }),
+    H("KXCPIYOY-26AUG-T3.3", { strike_type: "greater", floor_strike: 3.3, yes_sub_title: "Above 3.3%", result: "yes", expiration_value: "Above 3.3%" }),
+    H("KXCPIYOY-26AUG-T3.4", { strike_type: "greater", floor_strike: 3.4, yes_sub_title: "Above 3.4%", result: "no", expiration_value: "Above 3.3%" }),
+  ];
+  const archivedEvent = ok({ event: { event_ticker: "KXCPIYOY-26AUG", title: "Inflation in August 2026 (CPI YoY)", mutually_exclusive: false }, markets: [] });
+
+  it("finds a market /markets no longer knows, and resolves it", async () => {
+    routes({ "/historical/markets/KXOLD": ok({ market: { ticker: "KXOLD", title: "Old", result: "yes", status: "finalized" } }), "/markets/KXOLD": { status: 404 } });
+    assert.equal((await lookup({ provider: "kalshi", id: "KXOLD" }, KB)).closed, "settled");
+    assert.deepEqual(await checkResolution({ provider: "kalshi", id: "KXOLD" }, KB), { result: "yes" });
+    assert.deepEqual(__requests.slice(0, 2), [`${KB}/markets/KXOLD`, `${KB}/historical/markets/KXOLD`]);
+  });
+
+  it("doesn't ask the archive for a market /markets has, and passes on other errors", async () => {
+    routes({ "/markets/KXNEW": kalshiMarket({ ticker: "KXNEW" }) });
+    await lookup({ provider: "kalshi", id: "KXNEW" }, KB);
+    assert.equal(__requests.length, 1);
+    routes({ "/historical/markets/KXOLD": { status: 500 }, "/markets/KXOLD": { status: 404 } });
+    await assert.rejects(checkResolution({ provider: "kalshi", id: "KXOLD" }, KB), /HTTP 500/);
+  });
+
+  it("says neither has it when both 404", async () => {
+    routes({});
+    await assert.rejects(lookup({ provider: "kalshi", id: "KXGONE" }, KB), /Kalshi market or event "KXGONE" not found/);
+  });
+
+  it("reads an archived event's markets from the archive", async () => {
+    routes({ "/events/KXCPIYOY-26AUG": archivedEvent, "/historical/markets?event_ticker=KXCPIYOY-26AUG": ok({ markets: CPI, cursor: "" }) });
+    const src = await lookupRange({ provider: "kalshi", id: "KXCPIYOY-26AUG" }, KB);
+    assert.deepEqual(src.markets.map((m) => [m.id, m.state]), [["KXCPIYOY-26AUG-T3.2", "yes"], ["KXCPIYOY-26AUG-T3.3", "yes"], ["KXCPIYOY-26AUG-T3.4", "no"]]);
+    assert.equal(src.value, undefined); // "Above 3.3%" isn't a number: the answer comes from the markets
+    assert.deepEqual(rangeResolution(src, src.step), { value: 3.4 });
+    assert.equal(__requests[1], `${KB}/historical/markets?event_ticker=KXCPIYOY-26AUG&limit=1000`);
+    const ev = await lookupEvent({ provider: "kalshi", id: "KXCPIYOY-26AUG" }, KB);
+    assert.equal(ev.answers.length, 3);
+  });
+
+  it("doesn't ask the archive when the event lists its markets", async () => {
+    routes({ "/events/KXCPIYOY-26AUG": ok({ event: { event_ticker: "KXCPIYOY-26AUG", title: "CPI", mutually_exclusive: false }, markets: CPI }) });
+    await lookupRange({ provider: "kalshi", id: "KXCPIYOY-26AUG" }, KB);
+    assert.equal(__requests.length, 1);
+  });
+
+  it("refuses an event with no markets in either place, and skips archive entries without a ticker", async () => {
+    routes({ "/events/KXCPIYOY-26AUG": archivedEvent, "/historical/markets?event_ticker=": ok({ markets: [] }) });
+    await assert.rejects(lookupRange({ provider: "kalshi", id: "KXCPIYOY-26AUG" }, KB), /has no markets/);
+    routes({ "/events/KXCPIYOY-26AUG": archivedEvent });
+    await assert.rejects(lookupRange({ provider: "kalshi", id: "KXCPIYOY-26AUG" }, KB), /has no markets/);
+    routes({ "/events/KXCPIYOY-26AUG": archivedEvent, "/historical/markets?event_ticker=": ok({ markets: [{ title: "no ticker" }, null, CPI[0]] }) });
+    assert.equal((await lookupRange({ provider: "kalshi", id: "KXCPIYOY-26AUG" }, KB)).markets.length, 1);
+    routes({ "/events/KXCPIYOY-26AUG": archivedEvent, "/historical/markets?event_ticker=": ok({ markets: "x" }) });
+    await assert.rejects(lookupRange({ provider: "kalshi", id: "KXCPIYOY-26AUG" }, KB), /has no markets/);
+    routes({ "/events/KXCPIYOY-26AUG": archivedEvent, "/historical/markets?event_ticker=": { status: 429 } });
+    await assert.rejects(lookupRange({ provider: "kalshi", id: "KXCPIYOY-26AUG" }, KB), /Rate limited/);
+  });
+
+  it("uses an archived event's only market when looked up by event ticker", async () => {
+    routes({ "/events/KXEV-26": ok({ event: { event_ticker: "KXEV-26", title: "E" }, markets: [] }), "/historical/markets?event_ticker=KXEV-26": ok({ markets: [H("KXEV-26-ONE", { result: "no" })] }) });
+    const i = await lookup({ provider: "kalshi", id: "KXEV-26" }, KB);
+    assert.deepEqual(i.spec, { provider: "kalshi", id: "KXEV-26-ONE" });
   });
 });
 

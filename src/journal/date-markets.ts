@@ -138,6 +138,8 @@ export interface DateMarketIn {
   p?: number;
   /** When it closed (ms), if it has. */
   closedAt?: number;
+  /** Polymarket: its YES token, for price history. */
+  token?: string;
 }
 
 /**
@@ -163,6 +165,7 @@ export function dateSource(
       // Past its deadline: no longer a forecast of what's to come.
       ...(m.state === "open" && !past && m.p !== undefined ? { p: m.p } : {}),
       ...(m.closedAt !== undefined ? { closedAt: m.closedAt } : {}),
+      ...(m.token ? { token: m.token } : {}),
     });
   }
   return { ...base, kind: "ladder", markets: kept, step: 1, unit: "", dates: { today }, ...(dropped.length ? { dropped } : {}) };

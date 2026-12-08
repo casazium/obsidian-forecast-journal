@@ -15,6 +15,10 @@ import { gammaEventQuote, kalshiEventQuote, shownAnswers } from "../src/event-qu
 import { fetchDescription, fetchQuestion, marketBefore } from "../src/journal/practice";
 import { linkCheck, readCdf, readForLink } from "../src/journal/link-numeric";
 import { numericFromFrontmatter } from "../src/journal/numeric-note";
+import { fetchRangeQuestion, rangeAskedLine, readingMarkets } from "../src/journal/practice-ranges";
+
+// Practice paces Kalshi with window.setTimeout, as in Obsidian.
+(globalThis as unknown as { window: unknown }).window = globalThis;
 
 const KB = "https://api.elections.kalshi.com/trade-api/v2";
 const eq = (name: string, got: unknown, want: unknown) => assert.deepEqual(got, want, name);
@@ -406,5 +410,34 @@ describe("live market APIs", { timeout: 120_000 }, () => {
     eq("KXFUSION reads as a date ladder", [fus.src.kind, readCdf(fus)?.openTop], ["ladder", true]);
     eq("KXFUSION can be linked", linkCheck(later, fus, true, 0).problem, undefined);
     await assert.rejects(readForLink(later, `kalshi:${kev[0].event_ticker}`, KB), /Not every market|Only one market/);
+  });
+
+  it("Kalshi's archive and practice with numbers and dates", { timeout: 300_000 }, async () => {
+    console.log("— live: Kalshi archive, range practice");
+    // A market and an event that settled months ago: gone from /markets, found in the archive.
+    eq("archived market resolves", await checkResolution({ provider: "kalshi", id: "KXCPIYOY-26AUG-T3.3" }, KB), { result: "yes" });
+    const old = await lookupRange({ provider: "kalshi", id: "KXCPIYOY-26AUG" }, KB);
+    const r = rangeResolution(old, old.step);
+    console.log("   archived event:", old.title, old.markets.length, "markets ->", JSON.stringify(r), "closed", old.closedAt && new Date(old.closedAt).toISOString());
+    assert.ok(old.markets.length >= 10, "archived event has its markets");
+    assert.ok(r && "value" in r, "archived event settles on one value");
+    assert.ok(old.closedAt !== undefined, "archived event has a close time");
+
+    // Practice questions: settled, read a week before the answer, with a reading that day.
+    const tried = new Set<string>(), seen = new Set<string>();
+    for (let i = 0; i < 3; i++) {
+      const t0 = Date.now();
+      const { q, reading } = await fetchRangeQuestion(seen, KB, tried);
+      seen.add(q.id);
+      console.log(`   practice: ${q.id} (${q.kind}, ${readingMarkets(q).length} markets, ${((Date.now() - t0) / 1000).toFixed(1)}s) ${q.src.title}`);
+      console.log(`     ${rangeAskedLine(q)} answer ${JSON.stringify(q.result)} · market edges ${reading.edges.length}`);
+      eq(`${q.id} as of a week before`, q.knownAt - q.asOf, 7 * 86_400_000);
+      assert.ok(q.knownAt < Date.now(), "settled in the past");
+      assert.ok(reading.edges.length >= 1 && reading.cum.every((c, k) => c >= 0 && c <= 1 && (k === 0 || c >= reading.cum[k - 1])), "a rising reading");
+      if (q.kind === "date") {
+        const first = "value" in q.result ? q.result.value : q.result.lo;
+        assert.ok(first === undefined || q.asOf < first * 86_400_000, "as of before it can have happened");
+      }
+    }
   });
 });

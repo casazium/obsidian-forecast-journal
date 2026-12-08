@@ -28,6 +28,8 @@ export interface RangeMarket {
   state: AnswerState;
   /** Date ladders: when it closed (ms), if it has. */
   closedAt?: number;
+  /** Polymarket: the CLOB token of its YES, for its price history (practice). */
+  token?: string;
 }
 
 export interface RangeSource {
@@ -45,6 +47,8 @@ export interface RangeSource {
   value?: number;
   endDate?: string;
   url?: string;
+  /** Once every market has settled: when trading stopped (ms), the earliest market close. */
+  closedAt?: number;
   /**
    * A date ladder ("…by Dec 31, 2026?", "Before Jan 1, 2029"): answers are day numbers, and `today` is the
    * day it was read (where you are). Its CDF starts there and is open after the last deadline.

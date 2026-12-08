@@ -365,6 +365,23 @@ real stats.
 
 ![Practice: the answer, your Brier score and the market's a week before close](docs/practice.png)
 
+**Practice: forecast a settled number or date** does the same for questions whose answer is a number or a
+date, to train your ranges. It picks a settled Kalshi number event (inflation, jobs, unemployment, GDP,
+gas prices, the Fed rate, jobless claims) or a closed Polymarket number event or date ladder ("…by …?",
+"…continues through …?"). You give your 10% point, median and 90% point (or dates) as of a week before
+the answer could be known; for a date ladder, that's a week before the earliest it can have happened.
+Then you see:
+- the answer, and whether your 80% and 50% ranges held it;
+- the market's median and 80% range that day, rebuilt from each market's daily prices;
+- your score against it (RPS at the market's edges, lower is better).
+
+The line at the top counts how often your 80% ranges held the answer (aim for 8 in 10) and your record
+against the market. After five answers, a table shows where answers fell within your ranges: many at the
+ends means your ranges are too narrow, many in the middle too wide. A ladder whose every deadline settled
+NO counts too ("not by the last deadline"), so practice isn't tilted toward things that happened. Finding
+a question reads some days of prices, which can take a few seconds; the next one is found while you
+answer.
+
 ### Inline forecasts
 
 ![Inline forecasts rendered as live chips in a note](docs/inline.png)
@@ -501,7 +518,8 @@ harder than Brier, and is shown against the market's when both were scored.
 - **Kalshi**: `GET {base}/markets/{ticker}` (public REST). Live embeds poll every 30s (configurable). A
   kalshi.com page link ends in an event ticker: looking it up also reads `GET {base}/events/{ticker}`, which
   multiple-choice, number and date forecasts linked to an event also use for lookup, updates and resolution, and
-  event cards poll for their answers' prices.
+  event cards poll for their answers' prices. Markets that settled a while ago are read from
+  `{base}/historical/markets` when the others no longer have them.
 - **Polymarket**: `gamma-api.polymarket.com` (market lookup; resolution via `?slug=…&closed=true`, which is
   not CDN-cached), `gamma-api.polymarket.com/events/slug/{slug}` (events behind multiple-choice, number and date forecasts,
   and event cards, every 5 minutes while on screen),
@@ -511,6 +529,12 @@ harder than Brier, and is shown against the market's when both were scored.
   embeds, which poll on the same interval as Kalshi. Practice mode, only when you use it:
   `search-markets` (popular resolved questions), `bets?contractId=…&beforeTime=…&limit=1` (the price a
   week before close) and `market/{id}` (the description, if you open it).
+- **Practice with numbers and dates**, only when you use it: settled Kalshi events
+  (`{base}/events?status=settled&series_ticker=…`) and their daily prices
+  (`{base}/series/{series}/events/{ticker}/candlesticks`, or each market's
+  `{base}/historical/markets/{ticker}/candlesticks`); closed Polymarket events
+  (`gamma-api.polymarket.com/events?closed=true…`) and each market's daily prices
+  (`clob.polymarket.com/prices-history`).
 - Live prices are fetched only for blocks and chips on screen while the window is visible. A block is
   first looked up (is it a market or an event?) when it's first on screen, once per session. Resolution checks
   run on startup, on the schedule, and on demand, only for open forecasts that link a market; for markets
@@ -537,7 +561,8 @@ harder than Brier, and is shown against the market's when both were scored.
   `numeric-note.ts` + `numeric-store.ts` + `numeric-scoring.ts` (their notes and scores), `numeric-form.ts` +
   `numeric-modal.ts` (their windows), `store.ts` (create / update / link / resolve / import notes), `csv.ts` +
   `export.ts` (CSV export), `importers.ts` (Fatebook / PredictionBook parsers), `bases.ts` (the ready-made
-  Bases file), `practice.ts` + `practice-modal.ts` (practice on resolved Manifold questions), `inline-parse.ts` +
+  Bases file), `practice.ts` + `practice-modal.ts` (practice on resolved Manifold questions), `practice-ranges.ts` +
+  `practice-ranges-modal.ts` (practice on settled number and date events, from past prices), `inline-parse.ts` +
   `inline.ts` (inline chips: Reading view post-processor and Live Preview CodeMirror widget), `modals.ts`,
   `resolver.ts`, `dashboard.ts`.
 - `src/`: live market layer: `hub.ts` (one feed per market or event, paused when off screen), `detect.ts`

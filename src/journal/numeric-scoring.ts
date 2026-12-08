@@ -118,7 +118,7 @@ export interface Coverage {
   hi?: number;
 }
 
-function coverage(vals: (number | undefined)[]): Coverage {
+export function coverage(vals: (number | undefined)[]): Coverage {
   const xs = vals.filter((v): v is number => v !== undefined);
   const hits = xs.reduce((a, b) => a + b, 0);
   if (!xs.length) return { hits: 0, n: 0 };

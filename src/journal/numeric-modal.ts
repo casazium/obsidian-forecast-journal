@@ -65,7 +65,7 @@ export function renderBuckets(el: HTMLElement, rows: BucketRow[] | string | unde
 }
 
 /** Text inputs for your 3 or 5 points, in a row. */
-class PointsEditor {
+export class PointsEditor {
   values: string[];
   /** `dates`: date pickers (values YYYY-MM-DD), not earlier than `min`. */
   constructor(private el: HTMLElement, initial: string[], private onChange: () => void, private dates?: { min?: string }) { this.values = initial; this.render(); }
@@ -98,9 +98,9 @@ class PointsEditor {
   }
 }
 
-const DATES_DESC = "Your 10% date: a 1 in 10 chance it happens before then. Median: as likely before as after. 90%: a 1 in 10 chance it happens later still. So 8 times in 10 it should happen between your 10% and 90% dates.";
+export const DATES_DESC = "Your 10% date: a 1 in 10 chance it happens before then. Median: as likely before as after. 90%: a 1 in 10 chance it happens later still. So 8 times in 10 it should happen between your 10% and 90% dates.";
 
-const POINTS_DESC = "Your 10% point: a 1 in 10 chance the answer is below it. Median: as likely above as below. 90%: a 1 in 10 chance it's above. So 8 times in 10 the answer should land between your 10% and 90% points.";
+export const POINTS_DESC = "Your 10% point: a 1 in 10 chance the answer is below it. Median: as likely above as below. 90%: a 1 in 10 chance it's above. So 8 times in 10 the answer should land between your 10% and 90% points.";
 
 export class NumericForecastModal extends Modal {
   private marketInput: string;

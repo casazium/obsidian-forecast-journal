@@ -71,10 +71,38 @@ export function specToString(s: MarketSpec): string {
 
 // ---------- Kalshi ----------
 
+/**
+ * A Kalshi market. Kalshi moves markets that settled a while ago (about two months) out of `/markets` into
+ * `/historical/markets`, so a ticker `/markets` doesn't know is looked for there too.
+ */
 async function kalshiMarket(base: string, ticker: string): Promise<KalshiMarket> {
-  const j = await getJson<KalshiMarketResponse | null>(`${base.replace(/\/$/, "")}/markets/${encodeURIComponent(ticker)}`);
+  const b = base.replace(/\/$/, ""), t = encodeURIComponent(ticker);
+  let j: KalshiMarketResponse | null;
+  try {
+    j = await getJson<KalshiMarketResponse | null>(`${b}/markets/${t}`);
+  } catch (e) {
+    if ((e as Error).message !== "Market not found") throw e;
+    j = await getJson<KalshiMarketResponse | null>(`${b}/historical/markets/${t}`);
+  }
   if (!j?.market) throw new Error("Unexpected Kalshi response");
   return j.market;
+}
+
+/**
+ * An event's markets. An event whose markets have moved to Kalshi's historical archive (see kalshiMarket)
+ * still answers `/events/{ticker}`, with no markets: they're fetched from the archive then.
+ */
+async function kalshiEventMarkets(base: string, ev: KalshiEventResponse | null, ticker: string): Promise<KalshiMarket[]> {
+  const valid = (ms: unknown) => (Array.isArray(ms) ? (ms as KalshiMarket[]) : []).filter((m) => typeof m?.ticker === "string" && m.ticker);
+  const ms = valid(ev?.markets);
+  if (ms.length) return ms;
+  let old: { markets?: unknown } | null = null;
+  try {
+    old = await getJson<{ markets?: unknown } | null>(`${base.replace(/\/$/, "")}/historical/markets?event_ticker=${encodeURIComponent(ticker)}&limit=1000`);
+  } catch (e) {
+    if ((e as Error).message !== "Market not found") throw e;
+  }
+  return valid(old?.markets);
 }
 
 /**
@@ -94,7 +122,7 @@ async function kalshiLookup(base: string, ticker: string): Promise<KalshiMarket>
     if ((e as Error).message === "Market not found") throw new Error(`Kalshi market or event "${ticker}" not found`);
     throw e;
   }
-  const ms = (Array.isArray(ev?.markets) ? ev.markets : []).filter((m) => typeof m?.ticker === "string" && m.ticker);
+  const ms = await kalshiEventMarkets(base, ev, ev?.event?.event_ticker ?? ticker);
   if (ms.length === 1) return ms[0];
   if (!ms.length) throw new Error(`Kalshi event "${ticker}" has no markets`);
   const open = ms.filter((m) => !m.status || KALSHI_OPEN.includes(m.status));
@@ -113,6 +141,19 @@ function kalshiClosed(m: KalshiMarket): MarketInfo["closed"] {
 }
 
 const kalshiP = (m: KalshiMarket) => priceOf(num(m.yes_bid_dollars), num(m.yes_ask_dollars), num(m.last_price_dollars));
+
+/** The earliest of these close times (ms), once none of `states` is open; else undefined. */
+function closedAtOf(states: AnswerState[], times: (string | undefined)[]): number | undefined {
+  if (!states.length || states.some((s) => s === "open")) return undefined;
+  const ts = times.map((t) => apiTime(t)).filter((t): t is number => t !== undefined);
+  return ts.length ? Math.min(...ts) : undefined;
+}
+
+/** A Polymarket market's YES token on the CLOB (its first outcome's), for price history. */
+function yesToken(m: GammaMarket): string | undefined {
+  const t = arr(m.clobTokenIds)[0];
+  return typeof t === "string" && t.trim() ? t.trim() : undefined;
+}
 
 // ---------- Polymarket ----------
 
@@ -194,7 +235,7 @@ async function kalshiEventRaw(base: string, ticker: string): Promise<{ ev: Kalsh
     ev = await get(parent);
   }
   if (!ev?.event?.event_ticker) throw new Error("Unexpected Kalshi response");
-  const markets = (Array.isArray(ev.markets) ? ev.markets : []).filter((m) => typeof m?.ticker === "string" && m.ticker);
+  const markets = await kalshiEventMarkets(base, ev, ev.event.event_ticker);
   return { ev: ev as KalshiEventResponse & { event: { event_ticker: string } }, markets };
 }
 
@@ -300,6 +341,7 @@ export async function lookupRange(spec: MarketSpec, kalshiBase: string): Promise
     const settled = markets.find((m) => kalshiState(m) !== "open" && num(m.expiration_value) !== undefined);
     const series = ev.event.event_ticker.split("-")[0];
     const units = [...new Set(ms.map((m) => unitOf(m.name)).filter(Boolean))];
+    const closedAt = closedAtOf(ms.map((m) => m.state), markets.map((m) => m.close_time));
     return {
       spec: { provider: "kalshi", id: ev.event.event_ticker },
       title: ev.event.title ?? ev.event.event_ticker,
@@ -309,6 +351,7 @@ export async function lookupRange(spec: MarketSpec, kalshiBase: string): Promise
       unit: units.length === 1 ? units[0] : "",
       ...(settled ? { value: num(settled.expiration_value) } : {}),
       endDate: kalshiEnd(markets),
+      ...(closedAt !== undefined ? { closedAt } : {}),
     };
   }
   const e = await polymarketEventRaw(spec.id);
@@ -319,8 +362,10 @@ export async function lookupRange(spec: MarketSpec, kalshiBase: string): Promise
   if (typeof read === "string") throw new Error(read);
   const ms: RangeMarket[] = live.map((m, i) => {
     const state = gammaState(m);
-    return { id: m.slug!, name: titles[i], iv: read.ivs[i], state, p: state === "open" ? gammaYesPrice(m) : undefined };
+    const token = yesToken(m);
+    return { id: m.slug!, name: titles[i], iv: read.ivs[i], state, p: state === "open" ? gammaYesPrice(m) : undefined, ...(token ? { token } : {}) };
   });
+  const closedAt = closedAtOf(ms.map((m) => m.state), live.map((m) => m.closedTime));
   const lowest = [...read.ivs].sort((a, b) => (a.lo ?? -Infinity) - (b.lo ?? -Infinity))[0];
   return {
     spec: { provider: "polymarket", id: e.slug },
@@ -332,6 +377,7 @@ export async function lookupRange(spec: MarketSpec, kalshiBase: string): Promise
     ...(lowest?.lo !== undefined && lowest.loIncl ? { min: lowest.lo } : {}),
     endDate: day(e.endDate),
     url: `https://polymarket.com/event/${e.slug}`,
+    ...(closedAt !== undefined ? { closedAt } : {}),
   };
 }
 
@@ -373,11 +419,13 @@ export async function lookupDateRange(spec: MarketSpec, kalshiBase: string, now 
   const ms: DateMarketIn[] = live.map((m, i) => {
     const state = gammaState(m);
     const closedAt = apiTime(m.closedTime);
+    const token = yesToken(m);
     const read: DateMarketIn = {
       // A market with no answer label has its date in its question (see polymarketDeadline).
       id: m.slug!, name: (m.groupItemTitle ?? "").trim() || m.question!, deadline: days[i]!, state,
       ...(state === "open" ? { p: gammaYesPrice(m) } : {}),
       ...(closedAt !== undefined ? { closedAt } : {}),
+      ...(token ? { token } : {}),
     };
     // "…continues through D?": still going at D. What's forecast is when it ends.
     return until ? flipUntil(read) : read;
