@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.17.1
 
 ### Fixed
 - **Fatebook multiple choice.** Changing a question's options one after another, seconds apart, no longer
