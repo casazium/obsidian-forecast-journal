@@ -384,6 +384,26 @@ describe("parseFatebook: multiple choice, exclusive", () => {
     assert.deepEqual(pss(f), [[0.5, 0.3, 0.2], [0.6, 0.3, 0.1]]);
   });
 
+  it("takes options changed within a minute as one update, whichever came first", () => {
+    const before = mcRows([["Ann", "0.6"], ["Bo", "0.4"]]);
+    const change = (option: string, p: string, at: string) => fbRow({ title: "Who wins?", option, p, at });
+    const bo = one(fb(...before, change("Bo", "0.6", "2024-03-05 10:00:0"), change("Ann", "0.4", "2024-03-05 10:01:0")));
+    const ann = one(fb(...before, change("Ann", "0.4", "2024-03-05 10:00:0"), change("Bo", "0.6", "2024-03-05 10:01:0")));
+    for (const f of [bo, ann]) {
+      assert.deepEqual([f.options, pss(f)], [["Ann", "Bo"], [[0.6, 0.4], [0.4, 0.6]]]);
+      assert.deepEqual(f.history.map((h) => h.t), [U("2024-03-01T10:00:00Z"), U("2024-03-05T10:01:00Z")]);
+    }
+  });
+
+  it("keeps changes over a minute apart as their own updates", () => {
+    const f = one(fb(
+      ...mcRows([["Ann", "0.6"], ["Bo", "0.4"]]),
+      fbRow({ title: "Who wins?", option: "Ann", p: "0.4", at: "2024-03-05 10:00:0" }),
+      fbRow({ title: "Who wins?", option: "Bo", p: "0.6", at: "2024-03-05 10:01:1" }),
+    ));
+    assert.deepEqual([f.options, pss(f)], [["Ann", "Bo", "Other"], [[0.6, 0.4, 0], [0.4, 0.4, 0.2], [0.4, 0.6, 0]]]);
+  });
+
   it("keeps the later row when an option has two at the same moment", () => {
     assert.deepEqual(pss(one(fb(...mcRows([["Ann", "0.5"], ["Bo", "0.3"], ["Ann", "0.6"]])))), [[0.6, 0.3, 0.1]]);
   });

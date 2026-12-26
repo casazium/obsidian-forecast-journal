@@ -483,7 +483,8 @@ startup a notice summarises the list; click it to open the dashboard. All thresh
     Multiple-choice questions come in too. The export doesn't say whether only one answer can win, so it's
     read from your forecasts: if they add up to 100% or less and no more than one option resolved YES,
     the question becomes one multiple-choice forecast over the options you forecast, plus Other for
-    whatever they leave (Fatebook adds an Other answer to these). Otherwise each option becomes its own
+    whatever they leave (Fatebook adds an Other answer to these). Options you changed within a minute of
+    each other count as one update, read once they're all in. Otherwise each option becomes its own
     yes/no forecast ("Question: Option"). Fatebook exports "Other won" and "ambiguous" the same way, with
     every option NO. Such a question counts as Other winning if it has a Brier score in the export, and
     as void if it doesn't. A question with more than 8 options, Other included, is left out.

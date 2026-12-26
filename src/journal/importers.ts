@@ -155,6 +155,20 @@ export function parseFatebook(text: string, who?: string): ImportResult {
 /** How far your option forecasts may add up past 100% and still be one forecast for an exclusive question. */
 const SUM_SLACK = 0.005;
 
+/** Option forecasts made this close together (ms) are one update: you change options one by one, not all at once. */
+const SAME_UPDATE = 60_000;
+
+/** The last time of each update: a time starts a new one when it's over SAME_UPDATE after the current one's first. */
+function updateTimes(times: number[]): number[] {
+  const out: number[] = [];
+  let start = -Infinity;
+  for (const t of [...times].sort((a, b) => a - b)) {
+    if (t - start > SAME_UPDATE) { out.push(t); start = t; }
+    else out[out.length - 1] = t;
+  }
+  return out;
+}
+
 /** The question-level fields every note from a Fatebook question shares: resolve-by, topic and notes. */
 function fatebookCommon(first: Record<string, string>): Pick<ImportedForecast, "resolves" | "topic" | "notes"> {
   const tags = first[FATEBOOK.tags].split(";").map((s) => s.trim()).filter(Boolean);
@@ -171,7 +185,7 @@ function fatebookCommon(first: Record<string, string>): Pick<ImportedForecast, "
  * option resolved). The export has one row per option forecast and doesn't say whether the question is
  * exclusive (one answer wins) or not, so it's read from the forecasts and resolutions:
  *
- * - Not exclusive (more than one option resolved YES, or your forecasts at one moment add up past 100%):
+ * - Not exclusive (more than one option resolved YES, or your forecasts after an update add up past 100%):
  *   each option is its own yes/no question, "Title: Option".
  * - Exclusive: one multiple-choice forecast over the options you forecast, plus Other for whatever's left
  *   (Fatebook adds an Other answer to every exclusive question). An option resolved YES wins; one you
@@ -208,8 +222,9 @@ function fatebookMulti(key: string, mine: Record<string, string>[], all: Record<
   }
   const yes = [...state.entries()].filter(([, s]) => s.res === "YES");
 
-  // Your forecast after each moment you changed it: every option's latest, once each has one.
-  const times = [...new Set([...series.values()].flatMap((h) => h.map((x) => x.t)))].sort((a, b) => a - b);
+  // Your forecast after each update: every option's latest, once each has one. Halfway through an update
+  // the options can add up to anything, so only where it ends counts.
+  const times = updateTimes([...series.values()].flatMap((h) => h.map((x) => x.t)));
   const latest = (o: string, t: number) => series.get(o)!.filter((x) => x.t <= t).pop()?.p;
   const moments = times.map((t) => ({ t, ps: options.map((o) => latest(o, t)) }))
     .filter((m): m is { t: number; ps: number[] } => m.ps.every((p) => p !== undefined));

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **Fatebook multiple choice.** Changing a question's options one after another, seconds apart, no longer
+  splits it into yes/no forecasts or adds an Other it never had: changes within a minute are one update.
+
 ## 0.17.0
 
 ### New
